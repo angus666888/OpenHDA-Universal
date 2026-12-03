@@ -1,6 +1,6 @@
 # OpenHDA-Universal
 
-面向 macOS 26（x86_64）的纯 `IOAudioFamily` 单 kext 通用 HD Audio 驱动：零外部 kext 依赖、零系统分区修改、保留 SIP 与 `AppleUSBAudio`，支持 OpenCore EFI 直接注入，并附带一键 Codec 提取脚本与 AI Agent 辅助适配提示词。
+AI编写代码项目，人工辅助修复(绝大部分音频可感知错误由人工修复)。面向 macOS 26（x86_64）的纯 `IOAudioFamily` 单 kext 通用 HD Audio 驱动：零外部 kext 依赖、零系统分区修改、保留 SIP 与 `AppleUSBAudio`，支持 OpenCore EFI 直接注入，并附带一键 Codec 提取脚本与 AI Agent 辅助适配提示词。
 
 ---
 
