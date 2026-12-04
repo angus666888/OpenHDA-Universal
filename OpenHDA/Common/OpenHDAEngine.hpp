@@ -29,7 +29,7 @@ enum class EndpointKind : uint8_t {
 
 class EngineImpl {
 public:
-    static constexpr UInt32 kNumSampleFramesPerBuffer = 4096;
+    static constexpr UInt32 kNumSampleFramesPerBuffer = 8192; // 42.7 ms @ 192 kHz, prevents high-res LPIB catch-up
     static constexpr UInt32 kNumChannels              = 2;
     static constexpr UInt32 kMaxBytesPerFrame         = kNumChannels * 4;
 

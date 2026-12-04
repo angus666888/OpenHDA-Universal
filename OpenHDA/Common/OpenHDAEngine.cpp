@@ -75,9 +75,15 @@ UInt32 EngineImpl::terminalType() const {
 void EngineImpl::recalculateTimingOffsets() {
     if (!mOwner) return;
     // Align with AppleHDAEngine::recalculateEnginesSampleOffset: ~5.3 ms safety offset (>= 256 frames)
-    const UInt32 safetyFrames = (mSampleRate >= 88200) ? ((mSampleRate / 187u) & ~15u) : 256u;
-    const UInt32 latencyFrames = isInput() ? 256u : 512u;
-    IOAudioBridge::engSetSampleOffset(mOwner, safetyFrames < 256u ? 256u : safetyFrames);
+    // Scale both safety offset and latency proportionally with sample rate (~8 ms input, ~5.3 ms output)
+    // so 96 kHz / 192 kHz high-res capture never catches up to the HDA DMA write head (LPIB).
+    const UInt32 minSafety = isInput() ? 384u : 256u;
+    const UInt32 scaledSafety = isInput()
+        ? ((mSampleRate / 125u) & ~15u)   // 8.0 ms: 384 @ 48k, 768 @ 96k, 1536 @ 192k
+        : ((mSampleRate / 187u) & ~15u);  // 5.3 ms: 256 @ 48k, 512 @ 96k, 1024 @ 192k
+    const UInt32 safetyFrames  = (scaledSafety < minSafety) ? minSafety : scaledSafety;
+    const UInt32 latencyFrames = isInput() ? safetyFrames : ((safetyFrames > 512u) ? safetyFrames : 512u);
+    IOAudioBridge::engSetSampleOffset(mOwner, safetyFrames);
     IOAudioBridge::engSetSampleLatency(mOwner, latencyFrames);
 }
 
@@ -602,13 +608,16 @@ IOReturn EngineImpl::convertInputSamples(const void *sampleBuf, void *destBuf,
     if (firstSampleFrame + numSampleFrames > kNumSampleFramesPerBuffer) return kIOReturnBadArgument;
 
     ScopedMxcsrGuard mxcsrGuard;
+    __asm__ volatile("lfence" ::: "memory");
 
     const UInt32 ch = streamFormat->fNumChannels;
     const UInt32 startSample = firstSampleFrame * ch;
     const UInt32 sampleCount = numSampleFrames * ch;
     float *dst = static_cast<float *>(destBuf);
 
-    constexpr float kHpfAlpha = 0.989f; // ~80 Hz 1st-order DC-blocker / rumble high-pass at 48 kHz
+    // Sample-rate-adaptive ~80 Hz 1st-order DC-blocker / rumble high-pass (accurate from 44.1k to 192k)
+    const float rawAlpha = (mSampleRate > 0) ? (1.0f - (502.65f / static_cast<float>(mSampleRate))) : 0.989f;
+    const float kHpfAlpha = (rawAlpha < 0.95f) ? 0.95f : ((rawAlpha > 0.9985f) ? 0.9985f : rawAlpha);
     if (streamFormat->fBitWidth == 32) {
         const auto *src = static_cast<const int32_t *>(sampleBuf) + startSample;
         constexpr float kScale24 = 1.0f / 8388608.0f;
