@@ -14,8 +14,8 @@
 #define OPENHDA_ENGINE_HPP
 
 #include "IOAudioBridge.hpp"
-#include "HDAOpenTransport.hpp"
-#include "HDACore.hpp"
+#include "../HDA/HDAOpenTransport.hpp"
+#include "../HDA/HDACore.hpp"
 
 namespace OpenHDA {
 
@@ -24,6 +24,7 @@ enum class EndpointKind : uint8_t {
     Headphone   = 1,
     InternalMic = 2,
     ExternalMic = 3,
+    SpdifOut    = 4,
 };
 
 class EngineImpl {

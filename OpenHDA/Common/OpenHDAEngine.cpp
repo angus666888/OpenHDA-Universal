@@ -45,6 +45,7 @@ const char *EngineImpl::endpointName() const {
         case EndpointKind::Headphone:   return "External Headphones";
         case EndpointKind::InternalMic: return "Internal Microphone";
         case EndpointKind::ExternalMic: return "External Microphone";
+        case EndpointKind::SpdifOut:    return "Digital Out (S/PDIF)";
     }
     return "OpenHDA Audio";
 }
@@ -55,6 +56,7 @@ const char *EngineImpl::localUniqueId() const {
         case EndpointKind::Headphone:   return "OpenHDA-HP";
         case EndpointKind::InternalMic: return "OpenHDA-IMIC";
         case EndpointKind::ExternalMic: return "OpenHDA-EMIC";
+        case EndpointKind::SpdifOut:    return "OpenHDA-SPDIF";
     }
     return "OpenHDA-DEV";
 }
@@ -65,6 +67,7 @@ UInt32 EngineImpl::terminalType() const {
         case EndpointKind::Headphone:   return 0x0302u; // OUTPUT_HEADPHONES
         case EndpointKind::InternalMic: return 0x0201u; // INPUT_MICROPHONE
         case EndpointKind::ExternalMic: return 0x0201u; // INPUT_MICROPHONE
+        case EndpointKind::SpdifOut:    return 0x0605u; // OUTPUT_SPDIF
     }
     return 0x0301u;
 }
@@ -196,12 +199,17 @@ bool EngineImpl::createAudioStream() {
     IOAudioBridge::strSetStreamAvailable(mStream, true);
     mSampleRate = defaultRate;
 
+    const bool effExt = isExternal() || (mCore->effectiveDmaMode() == HDADmaMode::Mux2 &&
+                                         (isInput() ? mCore->isMuxInputExternal() : mCore->isMuxOutputExternal()));
+    if (mKind != EndpointKind::SpdifOut) {
+        dspNotifyReset(isInput(), effExt, mSampleRate);
+    }
     const uint16_t fmtWord = hdaMakeStreamFormat(mSampleRate, mBitDepth, kNumChannels);
     mTransport->configureStream(mDma, cyclicBytes, fmtWord);
     if (isInput()) {
         mCore->configureInputPathStream(isExternal(), mDma.streamTag, fmtWord);
     } else {
-        mCore->configureOutputPathStream(isExternal(), mDma.streamTag, fmtWord);
+        mCore->configureOutputPathStream(isExternal(), mDma.streamTag, fmtWord, mKind == EndpointKind::SpdifOut);
     }
     IOAudioBridge::engAddAudioStream(mOwner, mStream);
     return true;
@@ -325,7 +333,7 @@ IOReturn EngineImpl::performAudioEngineStart() {
     if (isInput()) {
         mCore->configureInputPathStream(isExternal(), mDma.streamTag, fmtWord);
     } else {
-        mCore->configureOutputPathStream(isExternal(), mDma.streamTag, fmtWord);
+        mCore->configureOutputPathStream(isExternal(), mDma.streamTag, fmtWord, mKind == EndpointKind::SpdifOut);
     }
 
     // Hard-reset the HDA stream descriptor (SRST) before starting DMA.
@@ -358,7 +366,6 @@ IOReturn EngineImpl::performAudioEngineStart() {
     IOAudioBridge::engSetState(mOwner, kIOAudioEngineRunning);
     mHpfPrevIn[0]  = mHpfPrevIn[1]  = 0.0f;
     mHpfPrevOut[0] = mHpfPrevOut[1] = 0.0f;
-    dspNotifyReset(isInput(), isExternal(), mSampleRate);
     mMixCalls          = 0;
     mClipCalls         = 0;
     mConvCalls         = 0;
@@ -445,7 +452,7 @@ IOReturn EngineImpl::performFormatChange(void *,
     if (isInput()) {
         mCore->configureInputPathStream(isExternal(), mDma.streamTag, fmtWord);
     } else {
-        mCore->configureOutputPathStream(isExternal(), mDma.streamTag, fmtWord);
+        mCore->configureOutputPathStream(isExternal(), mDma.streamTag, fmtWord, mKind == EndpointKind::SpdifOut);
     }
 
     if (wasRunning) performAudioEngineStart();
@@ -509,7 +516,10 @@ IOReturn EngineImpl::clipOutputSamples(const void *mixBuf, void *sampleBuf,
     const UInt32 startSample = firstSampleFrame * ch;
     const UInt32 sampleCount = numSampleFrames * ch;
     float *work = const_cast<float *>(static_cast<const float *>(mixBuf)) + startSample;
-    dspProcessOutput(isExternal(), work, numSampleFrames, ch, mSampleRate);
+    if (mKind != EndpointKind::SpdifOut) {
+        const bool effExt = isExternal() || (mCore->effectiveDmaMode() == HDADmaMode::Mux2 && mCore->isMuxOutputExternal());
+        dspProcessOutput(effExt, work, numSampleFrames, ch, mSampleRate);
+    }
     const float *src = work;
 
     if (streamFormat->fBitWidth == 32) {
@@ -604,7 +614,10 @@ IOReturn EngineImpl::convertInputSamples(const void *sampleBuf, void *destBuf,
         }
     }
 
-    dspProcessInput(isExternal(), dst, numSampleFrames, ch, mSampleRate);
+    {
+        const bool effExt = isExternal() || (mCore->effectiveDmaMode() == HDADmaMode::Mux2 && mCore->isMuxInputExternal());
+        dspProcessInput(effExt, dst, numSampleFrames, ch, mSampleRate);
+    }
 
     {
         int32_t pk = mPeak;

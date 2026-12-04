@@ -5,6 +5,8 @@
 
 #include "OpenHDADevice.hpp"
 #include "OpenHDADspHook.hpp"
+#include "../SST/IntelSST.hpp"
+#include "../AMD/AMDHDAController.hpp"
 #include <IOKit/IOLib.h>
 #include <pexpert/pexpert.h>
 
@@ -13,6 +15,73 @@ namespace OpenHDA {
 namespace {
 struct DevPlacementTag {};
 } // namespace
+// ============================================================================
+// Optional runtime DSP plugin hook registry (lock-free read path)
+// ============================================================================
+namespace {
+const OpenHDADspHook *gDspHook        = nullptr;
+volatile int32_t      gDspActiveCalls = 0;
+} // namespace
+
+bool registerDspHook(const OpenHDADspHook *hook) {
+    if (!hook || hook->version != kOpenHDADspHookVersion || hook->structSize < sizeof(OpenHDADspHook)) {
+        return false;
+    }
+    __atomic_store_n(&gDspHook, hook, __ATOMIC_RELEASE);
+    IOLog("OpenHDA: DSP hook registered (%s)\n", hook->name ? hook->name : "unnamed");
+    return true;
+}
+
+bool unregisterDspHook(const OpenHDADspHook *hook) {
+    const OpenHDADspHook *cur = __atomic_load_n(&gDspHook, __ATOMIC_ACQUIRE);
+    if (hook && cur != hook) return false;
+    __atomic_store_n(&gDspHook, static_cast<const OpenHDADspHook *>(nullptr), __ATOMIC_RELEASE);
+    for (int i = 0; i < 2000; ++i) {
+        if (__atomic_load_n(&gDspActiveCalls, __ATOMIC_ACQUIRE) == 0) break;
+        IODelay(10);
+    }
+    IOLog("OpenHDA: DSP hook unregistered\n");
+    return true;
+}
+
+void dspProcessOutput(bool isExternal,
+                      float *interleavedSamples,
+                      uint32_t numFrames,
+                      uint32_t numChannels,
+                      uint32_t sampleRate) {
+    if (!__atomic_load_n(&gDspHook, __ATOMIC_RELAXED)) return;
+    __atomic_add_fetch(&gDspActiveCalls, 1, __ATOMIC_ACQ_REL);
+    const OpenHDADspHook *hook = __atomic_load_n(&gDspHook, __ATOMIC_ACQUIRE);
+    if (hook && hook->processOutput) {
+        hook->processOutput(hook->context, isExternal, interleavedSamples, numFrames, numChannels, sampleRate);
+    }
+    __atomic_sub_fetch(&gDspActiveCalls, 1, __ATOMIC_RELEASE);
+}
+
+void dspProcessInput(bool isExternal,
+                     float *interleavedSamples,
+                     uint32_t numFrames,
+                     uint32_t numChannels,
+                     uint32_t sampleRate) {
+    if (!__atomic_load_n(&gDspHook, __ATOMIC_RELAXED)) return;
+    __atomic_add_fetch(&gDspActiveCalls, 1, __ATOMIC_ACQ_REL);
+    const OpenHDADspHook *hook = __atomic_load_n(&gDspHook, __ATOMIC_ACQUIRE);
+    if (hook && hook->processInput) {
+        hook->processInput(hook->context, isExternal, interleavedSamples, numFrames, numChannels, sampleRate);
+    }
+    __atomic_sub_fetch(&gDspActiveCalls, 1, __ATOMIC_RELEASE);
+}
+
+void dspNotifyReset(bool isInput, bool isExternal, uint32_t sampleRate) {
+    if (!__atomic_load_n(&gDspHook, __ATOMIC_RELAXED)) return;
+    __atomic_add_fetch(&gDspActiveCalls, 1, __ATOMIC_ACQ_REL);
+    const OpenHDADspHook *hook = __atomic_load_n(&gDspHook, __ATOMIC_ACQUIRE);
+    if (hook && hook->resetState) {
+        hook->resetState(hook->context, isInput, isExternal, sampleRate);
+    }
+    __atomic_sub_fetch(&gDspActiveCalls, 1, __ATOMIC_RELEASE);
+}
+
 } // namespace OpenHDA
 
 inline void *operator new(size_t, OpenHDA::DevPlacementTag, void *ptr) noexcept {
@@ -93,9 +162,21 @@ void DeviceImpl::syncJackStates() {
     const bool hpPlug  = mCore.currentHeadphonePlugged() && mCore.hasDualOutput();
     const bool micPlug = mAllowInput && mCore.currentExtMicPlugged() && mCore.hasDualInput();
 
+    if (mCore.effectiveDmaMode() == HDADmaMode::Mux2) {
+        mCore.setMuxOutputExternal(hpPlug);
+        if (mAllowInput) mCore.setMuxInputExternal(micPlug);
+        if (mOwner) {
+            char jbuf[192]; mCore.formatJackDiag(jbuf, sizeof(jbuf));
+            reinterpret_cast<IOService *>(mOwner)->setProperty("OpenHDADiagJack", jbuf);
+            char mbuf[288]; mCore.formatMicDiag(mbuf, sizeof(mbuf));
+            reinterpret_cast<IOService *>(mOwner)->setProperty("OpenHDADiagMic", mbuf);
+        }
+        return;
+    }
+
     if (hpPlug && !hasEndpointEngine(EndpointKind::Headphone)) {
         if (addEndpointEngine(EndpointKind::Headphone, 1)) {
-            IOSleep(50);
+            IOSleep(150);
             for (uint32_t i = 0; i < mEngineCount; ++i) {
                 if (mEngines[i] && mEngines[i]->kind() == EndpointKind::Headphone) {
                     mEngines[i]->updateJackConnected(true);
@@ -108,7 +189,7 @@ void DeviceImpl::syncJackStates() {
 
     if (micPlug && !hasEndpointEngine(EndpointKind::ExternalMic)) {
         if (addEndpointEngine(EndpointKind::ExternalMic, 1)) {
-            IOSleep(50);
+            IOSleep(150);
             for (uint32_t i = 0; i < mEngineCount; ++i) {
                 if (mEngines[i] && mEngines[i]->kind() == EndpointKind::ExternalMic) {
                     mEngines[i]->updateJackConnected(true);
@@ -197,6 +278,14 @@ bool DeviceImpl::initHardware(DynamicAudioDeviceObj *owner, IOService *provider)
         }
     }
     if (!probed) {
+        const uint16_t pVen = pci->configRead16(kIOPCIConfigVendorID);
+        const uint16_t pDev = pci->configRead16(kIOPCIConfigDeviceID);
+        const uint32_t pCls = pci->configRead32(kIOPCIConfigRevisionID) >> 8;
+        if (AMDHDAController::isAmdController(pVen)) {
+            AMDHDAController::logNoAnalogCodec(pVen, pDev);
+        } else {
+            IntelSST::logNoHdaCodecDiagnostic(IntelSST::isSstController(pVen, pCls));
+        }
         mTransport.release();
         return false;
     }
@@ -208,11 +297,20 @@ bool DeviceImpl::initHardware(DynamicAudioDeviceObj *owner, IOService *provider)
     IOAudioBridge::devSetFamilyManagePower(mOwner, true);
 
     const auto &prof = mCore.profile();
+    const bool isAllMode = (mCore.effectiveDmaMode() == HDADmaMode::AllFeasible);
+    uint8_t nextOutSlot = 0;
     if (prof.speaker.dacNid) {
-        addEndpointEngine(EndpointKind::Speaker, 0);
+        addEndpointEngine(EndpointKind::Speaker, nextOutSlot++);
+    } else if (prof.headphone.dacNid) {
+        addEndpointEngine(EndpointKind::Headphone, nextOutSlot++);
+    }
+    if (isAllMode && prof.spdifOut.dacNid) {
+        addEndpointEngine(EndpointKind::SpdifOut, 2);
     }
     if (disableIn == 0 && prof.internalMic.adcNid) {
         addEndpointEngine(EndpointKind::InternalMic, 0);
+    } else if (disableIn == 0 && prof.externalMic.adcNid) {
+        addEndpointEngine(EndpointKind::ExternalMic, 0);
     }
     // External Headphones & External Microphone are dynamically activated only when plugged in
 
@@ -288,75 +386,6 @@ IOReturn DeviceImpl::performPowerStateChange(AudioDevicePowerState oldPowerState
     return kIOReturnSuccess;
 }
 
-
-// ============================================================================
-// Optional runtime DSP plugin hook registry (lock-free read path)
-// ============================================================================
-namespace {
-const OpenHDADspHook *gDspHook        = nullptr;
-volatile int32_t      gDspActiveCalls = 0;
-} // namespace
-
-bool registerDspHook(const OpenHDADspHook *hook) {
-    if (!hook || hook->version != kOpenHDADspHookVersion || hook->structSize < sizeof(OpenHDADspHook)) {
-        return false;
-    }
-    __atomic_store_n(&gDspHook, hook, __ATOMIC_RELEASE);
-    IOLog("OpenHDA: DSP hook registered (%s)\n", hook->name ? hook->name : "unnamed");
-    return true;
-}
-
-bool unregisterDspHook(const OpenHDADspHook *hook) {
-    const OpenHDADspHook *cur = __atomic_load_n(&gDspHook, __ATOMIC_ACQUIRE);
-    if (hook && cur != hook) return false;
-    __atomic_store_n(&gDspHook, static_cast<const OpenHDADspHook *>(nullptr), __ATOMIC_RELEASE);
-    // Drain any in-flight real-time audio callback before the DSP kext unloads
-    for (int i = 0; i < 2000; ++i) {
-        if (__atomic_load_n(&gDspActiveCalls, __ATOMIC_ACQUIRE) == 0) break;
-        IODelay(10);
-    }
-    IOLog("OpenHDA: DSP hook unregistered\n");
-    return true;
-}
-
-void dspProcessOutput(bool isExternal,
-                      float *interleavedSamples,
-                      uint32_t numFrames,
-                      uint32_t numChannels,
-                      uint32_t sampleRate) {
-    if (!__atomic_load_n(&gDspHook, __ATOMIC_RELAXED)) return;
-    __atomic_add_fetch(&gDspActiveCalls, 1, __ATOMIC_ACQ_REL);
-    const OpenHDADspHook *hook = __atomic_load_n(&gDspHook, __ATOMIC_ACQUIRE);
-    if (hook && hook->processOutput) {
-        hook->processOutput(hook->context, isExternal, interleavedSamples, numFrames, numChannels, sampleRate);
-    }
-    __atomic_sub_fetch(&gDspActiveCalls, 1, __ATOMIC_RELEASE);
-}
-
-void dspProcessInput(bool isExternal,
-                     float *interleavedSamples,
-                     uint32_t numFrames,
-                     uint32_t numChannels,
-                     uint32_t sampleRate) {
-    if (!__atomic_load_n(&gDspHook, __ATOMIC_RELAXED)) return;
-    __atomic_add_fetch(&gDspActiveCalls, 1, __ATOMIC_ACQ_REL);
-    const OpenHDADspHook *hook = __atomic_load_n(&gDspHook, __ATOMIC_ACQUIRE);
-    if (hook && hook->processInput) {
-        hook->processInput(hook->context, isExternal, interleavedSamples, numFrames, numChannels, sampleRate);
-    }
-    __atomic_sub_fetch(&gDspActiveCalls, 1, __ATOMIC_RELEASE);
-}
-
-void dspNotifyReset(bool isInput, bool isExternal, uint32_t sampleRate) {
-    if (!__atomic_load_n(&gDspHook, __ATOMIC_RELAXED)) return;
-    __atomic_add_fetch(&gDspActiveCalls, 1, __ATOMIC_ACQ_REL);
-    const OpenHDADspHook *hook = __atomic_load_n(&gDspHook, __ATOMIC_ACQUIRE);
-    if (hook && hook->resetState) {
-        hook->resetState(hook->context, isInput, isExternal, sampleRate);
-    }
-    __atomic_sub_fetch(&gDspActiveCalls, 1, __ATOMIC_RELEASE);
-}
-
 } // namespace OpenHDA
 
 // ============================================================================
@@ -378,10 +407,10 @@ bool OpenHDABootDriver::start(IOService *provider) {
           mPci->configRead16(kIOPCIConfigVendorID),
           mPci->configRead16(kIOPCIConfigDeviceID));
 
-    // If IOAudioFamily is already loaded (e.g., manual kmutil load), bind immediately
-    setProperty("OpenHDADspAttached", false);
+    // Publish OpenHDABootDriver in IORegistry so companion kexts (e.g. OpenDolby) can match it
     registerService();
 
+    // If IOAudioFamily is already loaded (e.g., manual kmutil load), bind immediately
     if (OpenHDA::IOAudioBridge::bind()) {
         tryBindAndStartAudio();
         return true;

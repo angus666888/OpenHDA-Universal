@@ -2,39 +2,37 @@
 // To add your own laptop/codec: run `python3 Tools/codec2kext.py your_dump.txt`
 // or edit a JSON profile in Tools/profiles/ and run with `--merge`.
 
-static const HDACodecProfile kBuiltinCodecProfiles[] = {
-    // Profile #0: Realtek ALC257 (Vendor 0x10EC0257, Subsys 0x17AA3875)
+// Default empty profile table: OpenHDA uses Intel HDA Spec Pin-Default auto-routing
+// (HDACore::buildGenericProfile) out-of-the-box.
+//
+// Reference Profile Example (commented out - Lenovo Y7000p-2020h Realtek ALC257):
+#if 0
+static const HDAInitVerb kProfileInitVerbs_Ref[] = {
+    { 0x14, 0x70C, 0x0002 },
+    { 0x21, 0x70C, 0x0002 },
+};
+static const HDACodecProfile kReferenceCodecProfiles[] = {
     {
-        /* name          */ "Realtek ALC257",
+        /* name          */ "Realtek ALC257 (Reference)",
         /* vendorId      */ 0x10EC0257u,
-        /* subsystemId   */ 0x17AA3875u,  // set 0 to match any subsystem
+        /* subsystemId   */ 0x17AA3875u,
+        /* layoutId      */ 11u,
+        /* dmaMode       */ HDADmaMode::AllFeasible,
         /* afgNid        */ 0x01u,
-        /* speaker       */ {
-            0x02u, 0x14u, 0u, 0x40u,
-            true, true, 0x00u, { 0x57, 0x57, 0x02, false }
-        },
-        /* headphone     */ {
-            0x03u, 0x21u, 1u, 0xC0u,
-            true, true, 0x01u, { 0x57, 0x57, 0x02, false }
-        },
-        /* internalMic   */ {
-            0x07u, 0x24u, 0x12u, 0u,
-            0x20u, 0x00u, { 0x17, 0x3F, 0x02, true },
-            0u   /* adcConnIndex: ADC -> node 0x24 */
-        },
-        /* externalMic   */ {
-            0x08u, 0x23u, 0x19u, 1u,
-            0x24u, 0x02u, { 0x17, 0x3F, 0x02, true },
-            0u   /* adcConnIndex: ADC -> node 0x23 */
-        },
+        /* speaker       */ { 0x02u, 0x14u, 0u, 0x40u, true, true, 0x00u, { 0x57, 0x57, 0x02, false } },
+        /* headphone     */ { 0x03u, 0x21u, 1u, 0xC0u, true, true, 0x01u, { 0x57, 0x57, 0x02, false } },
+        /* spdifOut      */ { 0x00u, 0x00u, 0u, 0x00u, false, false, 0x00u, { 0x00, 0x00, 0x00, false } },
+        /* internalMic   */ { 0x07u, 0x24u, 0x12u, 0u, 0x20u, 0x00u, { 0x17, 0x3F, 0x02, true }, 0u },
+        /* externalMic   */ { 0x08u, 0x23u, 0x19u, 1u, 0x24u, 0x02u, { 0x17, 0x3F, 0x02, true }, 0u },
         /* outPcmRates   */ 0x0060u,
         /* outPcmBits    */ 0x000Eu,
         /* inPcmRates    */ 0x0560u,
         /* inPcmBits     */ 0x000Eu,
-        /* initVerbs     */ nullptr,
-        /* initVerbCount */ 0u,
+        /* initVerbs     */ kProfileInitVerbs_Ref,
+        /* initVerbCount */ 2u,
     },
 };
+#endif
 
-static constexpr uint32_t kBuiltinCodecProfileCount =
-    static_cast<uint32_t>(sizeof(kBuiltinCodecProfiles) / sizeof(kBuiltinCodecProfiles[0]));
+static const HDACodecProfile * const kBuiltinCodecProfiles = nullptr;
+static constexpr uint32_t kBuiltinCodecProfileCount = 0u;

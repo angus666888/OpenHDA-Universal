@@ -6,9 +6,9 @@
 #ifndef OPENHDA_HPP
 #define OPENHDA_HPP
 
-#include "HDARegs.hpp"
-#include "HDAOpenTransport.hpp"
-#include "HDACore.hpp"
+#include "../HDA/HDARegs.hpp"
+#include "../HDA/HDAOpenTransport.hpp"
+#include "../HDA/HDACore.hpp"
 #include "IOAudioBridge.hpp"
 #include "OpenHDAEngine.hpp"
 #include "OpenHDADevice.hpp"

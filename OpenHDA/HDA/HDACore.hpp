@@ -24,6 +24,11 @@ enum class HDAJackType : uint8_t {
     Headset_OMTP  = 3,
 };
 
+enum class HDADmaMode : uint8_t {
+    Mux2        = 0, // 2 DMAs total: 1 shared Output DMA + 1 shared Input DMA
+    AllFeasible = 1, // Create 1 DMA per feasible path (2, 4, 5+ including S/PDIF)
+};
+
 struct HDAAmpCaps {
     uint8_t offset;    // 0 dB step index
     uint8_t nsteps;    // max step value (0..127)
@@ -68,9 +73,12 @@ struct HDACodecProfile {
     const char        *name;
     uint32_t           vendorId;
     uint32_t           subsystemId;   // 0 = wildcard match on vendorId
+    uint32_t           layoutId;      // AppleALC-style LayoutID index (0 = default/any)
+    HDADmaMode         dmaMode;       // Mux2 (2 DMAs) or AllFeasible (all valid paths)
     uint8_t            afgNid;
     HDAOutputPath      speaker;
     HDAOutputPath      headphone;
+    HDAOutputPath      spdifOut;      // Optional optical/digital S/PDIF output
     HDAInputPath       internalMic;
     HDAInputPath       externalMic;
     uint16_t           outPcmRates;   // HDA_PARAM_PCM rate bitmask
@@ -92,7 +100,13 @@ public:
     const HDACodecProfile &profile() const { return mProfile; }
     uint8_t  codecAddress() const { return mCad; }
     bool     usedBuiltinProfile() const { return mUsedBuiltin; }
-    bool     hasOutput() const { return mProfile.speaker.dacNid != 0 || mProfile.headphone.dacNid != 0; }
+    bool     hasOutput() const { return mProfile.speaker.dacNid != 0 || mProfile.headphone.dacNid != 0 || mProfile.spdifOut.dacNid != 0; }
+    bool     hasSpdifOut() const { return mProfile.spdifOut.dacNid != 0; }
+    HDADmaMode effectiveDmaMode() const;
+    void     setMuxOutputExternal(bool ext);
+    void     setMuxInputExternal(bool ext);
+    bool     isMuxOutputExternal() const { return mMuxOutExternal; }
+    bool     isMuxInputExternal()  const { return mMuxInExternal; }
     bool     hasInput() const  { return mProfile.internalMic.adcNid != 0 || mProfile.externalMic.adcNid != 0; }
     bool        isHeadphonePlugged() const;
     bool        isExternalMicPlugged() const;
@@ -129,7 +143,7 @@ public:
     void setPathOutputMute(bool isHeadphone, bool muted);
     void setPathInputVolume(bool isExtMic, uint8_t stepL, uint8_t stepR);
     void setPathInputMute(bool isExtMic, bool muted);
-    void configureOutputPathStream(bool isHeadphone, uint8_t streamTag, uint16_t formatWord);
+    void configureOutputPathStream(bool isHeadphone, uint8_t streamTag, uint16_t formatWord, bool isSpdif = false);
     void configureInputPathStream(bool isExtMic, uint8_t streamTag, uint16_t formatWord);
     void clearInputPathStream(bool isExtMic);
     void formatJackDiag(char *buf, size_t len) const;
@@ -153,7 +167,7 @@ public:
     }
 
 private:
-    bool findBuiltinProfile(uint32_t vendorId, uint32_t subsysId);
+    bool findBuiltinProfile(uint32_t vendorId, uint32_t subsysId, uint32_t layoutId = 0);
     bool buildGenericProfile(uint8_t afgNid);
     void initCodecHardware();
     void configureOutputPath(const HDAOutputPath &path, bool enable);
@@ -174,7 +188,9 @@ private:
 
     HDAOpenTransport *mTransport   = nullptr;
     uint8_t           mCad         = 0;
-    bool              mUsedBuiltin = false;
+    bool              mUsedBuiltin    = false;
+    bool              mMuxOutExternal = false;
+    bool              mMuxInExternal  = false;
     HDACodecProfile   mProfile{};
 
     bool              mHpPlugged     = false;

@@ -469,6 +469,8 @@ def build_profile(meta: dict, nodes: Dict[int, NodeInfo]) -> dict:
         "name": meta["name"],
         "vendorId": meta["vendorId"],
         "subsystemId": meta["subsystemId"],
+        "layoutId": 0,
+        "dmaMode": "all",
         "afgNid": meta["afgNid"],
         "output": {
             "speaker": {
@@ -542,6 +544,46 @@ def format_inc(profiles: List[dict]) -> str:
         else:
             verb_var_names.append("nullptr")
 
+    if not profiles:
+        lines.extend([
+            "// Default empty profile table: OpenHDA uses Intel HDA Spec Pin-Default auto-routing",
+            "// (HDACore::buildGenericProfile) out-of-the-box.",
+            "//",
+            "// Reference Profile Example (commented out - Lenovo Y7000p-2020h Realtek ALC257):",
+            "#if 0",
+            "static const HDAInitVerb kProfileInitVerbs_Ref[] = {",
+            "    { 0x14, 0x70C, 0x0002 },",
+            "    { 0x21, 0x70C, 0x0002 },",
+            "};",
+            "static const HDACodecProfile kReferenceCodecProfiles[] = {",
+            "    {",
+            '        /* name          */ "Realtek ALC257 (Reference)",',
+            "        /* vendorId      */ 0x10EC0257u,",
+            "        /* subsystemId   */ 0x17AA3875u,",
+            "        /* layoutId      */ 11u,",
+            "        /* dmaMode       */ HDADmaMode::AllFeasible,",
+            "        /* afgNid        */ 0x01u,",
+            "        /* speaker       */ { 0x02u, 0x14u, 0u, 0x40u, true, true, 0x00u, { 0x57, 0x57, 0x02, false } },",
+            "        /* headphone     */ { 0x03u, 0x21u, 1u, 0xC0u, true, true, 0x01u, { 0x57, 0x57, 0x02, false } },",
+            "        /* spdifOut      */ { 0x00u, 0x00u, 0u, 0x00u, false, false, 0x00u, { 0x00, 0x00, 0x00, false } },",
+            "        /* internalMic   */ { 0x07u, 0x24u, 0x12u, 0u, 0x20u, 0x00u, { 0x17, 0x3F, 0x02, true }, 0u },",
+            "        /* externalMic   */ { 0x08u, 0x23u, 0x19u, 1u, 0x24u, 0x02u, { 0x17, 0x3F, 0x02, true }, 0u },",
+            "        /* outPcmRates   */ 0x0060u,",
+            "        /* outPcmBits    */ 0x000Eu,",
+            "        /* inPcmRates    */ 0x0560u,",
+            "        /* inPcmBits     */ 0x000Eu,",
+            "        /* initVerbs     */ kProfileInitVerbs_Ref,",
+            "        /* initVerbCount */ 2u,",
+            "    },",
+            "};",
+            "#endif",
+            "",
+            "static const HDACodecProfile * const kBuiltinCodecProfiles = nullptr;",
+            "static constexpr uint32_t kBuiltinCodecProfileCount = 0u;",
+            "",
+        ])
+        return "\n".join(lines)
+
     lines.append("static const HDACodecProfile kBuiltinCodecProfiles[] = {")
     for idx, p in enumerate(profiles):
         out = p["output"]
@@ -552,6 +594,7 @@ def format_inc(profiles: List[dict]) -> str:
         emic = inp["externalMic"]
         verbs = p.get("initVerbs", [])
         vname = verb_var_names[idx]
+        lid = int(p.get("layoutId", 0))
 
         def fmt_amp(a: dict) -> str:
             return (
@@ -559,11 +602,14 @@ def format_inc(profiles: List[dict]) -> str:
                 f"0x{a['stepSize']:02X}, {'true' if a['canMute'] else 'false'} }}"
             )
 
-        lines.append(f"    // Profile #{idx}: {p['name']} (Vendor 0x{p['vendorId']:08X}, Subsys 0x{p['subsystemId']:08X})")
+        lines.append(f"    // Profile #{idx}: {p['name']} (Vendor 0x{p['vendorId']:08X}, Subsys 0x{p['subsystemId']:08X}, LayoutID {lid})")
         lines.append("    {")
         lines.append(f'        /* name          */ "{p["name"]}",')
         lines.append(f"        /* vendorId      */ 0x{p['vendorId']:08X}u,")
         lines.append(f"        /* subsystemId   */ 0x{p['subsystemId']:08X}u,  // set 0 to match any subsystem")
+        dma_mode_str = "HDADmaMode::Mux2" if str(p.get("dmaMode", "all")).lower() in ("mux2", "2") else "HDADmaMode::AllFeasible"
+        lines.append(f"        /* layoutId      */ {lid}u,  // AppleALC LayoutID index (0 = any)")
+        lines.append(f"        /* dmaMode       */ {dma_mode_str},")
         lines.append(f"        /* afgNid        */ 0x{p['afgNid']:02X}u,")
         lines.append("        /* speaker       */ {")
         lines.append(f"            0x{spk['dacNid']:02X}u, 0x{spk['pinNid']:02X}u, {spk['connIndex']}u, 0x{spk['pinCtl']:02X}u,")
@@ -572,6 +618,11 @@ def format_inc(profiles: List[dict]) -> str:
         lines.append("        /* headphone     */ {")
         lines.append(f"            0x{hp['dacNid']:02X}u, 0x{hp['pinNid']:02X}u, {hp['connIndex']}u, 0x{hp['pinCtl']:02X}u,")
         lines.append(f"            {'true' if hp['useEapd'] else 'false'}, {'true' if hp['pinHasMute'] else 'false'}, 0x{hp.get('unsolTag', 0):02X}u, {fmt_amp(hp['amp'])}")
+        lines.append("        },")
+        spdif = out.get("spdif", {"dacNid": 0, "pinNid": 0, "connIndex": 0, "pinCtl": 0, "useEapd": False, "pinHasMute": False, "amp": {"offset": 0, "nsteps": 0, "stepSize": 0, "canMute": False}})
+        lines.append("        /* spdifOut      */ {")
+        lines.append(f"            0x{spdif['dacNid']:02X}u, 0x{spdif['pinNid']:02X}u, {spdif['connIndex']}u, 0x{spdif['pinCtl']:02X}u,")
+        lines.append(f"            {'true' if spdif['useEapd'] else 'false'}, {'true' if spdif['pinHasMute'] else 'false'}, 0x00u, {fmt_amp(spdif['amp'])}")
         lines.append("        },")
         lines.append("        /* internalMic   */ {")
         lines.append(f"            0x{imic['adcNid']:02X}u, 0x{imic['mixerNid']:02X}u, 0x{imic['pinNid']:02X}u, {imic['connIndex']}u,")
@@ -618,7 +669,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(
         description="One-click generator for OpenHDA/Generated/CodecProfiles.inc from ALSA codec dumps (.txt/.docx/.rtf) or JSON profiles."
     )
-    ap.add_argument("inputs", nargs="+", help="Codec dump (.txt / codec#0 / .docx / .rtf) or JSON profile (.json) files")
+    ap.add_argument("inputs", nargs="*", help="Codec dump (.txt / codec#0 / .docx / .rtf) or JSON profile (.json) files")
     ap.add_argument("-o", "--output", default=default_out, help=f"Output .inc path (default: {default_out})")
     ap.add_argument("--export-json", default=None, help="Optional directory to export editable JSON profiles")
     ap.add_argument(
@@ -627,12 +678,14 @@ def main() -> int:
         help="Merge with existing JSON profiles in Tools/profiles/ (deduplicating by vendorId+subsystemId)",
     )
     args = ap.parse_args()
+    if not args.inputs and not args.merge:
+        ap.error("Provide input files or pass --merge to compile Tools/profiles/*.json")
 
-    profiles_by_key: Dict[Tuple[int, int], dict] = {}
-    order: List[Tuple[int, int]] = []
+    profiles_by_key: Dict[Tuple[int, int, int], dict] = {}
+    order: List[Tuple[int, int, int]] = []
 
     def add_profile(p: dict) -> None:
-        key = (int(p["vendorId"]), int(p["subsystemId"]))
+        key = (int(p["vendorId"]), int(p["subsystemId"]), int(p.get("layoutId", 0)))
         if key not in profiles_by_key:
             order.append(key)
         profiles_by_key[key] = p

@@ -15,8 +15,8 @@
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/pci/IOPCIDevice.h>
 #include "IOAudioBridge.hpp"
-#include "HDAOpenTransport.hpp"
-#include "HDACore.hpp"
+#include "../HDA/HDAOpenTransport.hpp"
+#include "../HDA/HDACore.hpp"
 #include "OpenHDAEngine.hpp"
 
 namespace OpenHDA {
@@ -42,7 +42,7 @@ private:
     DynamicAudioDeviceObj *mOwner     = nullptr;
     HDAOpenTransport       mTransport;
     HDACore                mCore;
-    static constexpr uint32_t kMaxEngines = 4;
+    static constexpr uint32_t kMaxEngines = 6;
     bool                   addEndpointEngine(EndpointKind kind, uint8_t dmaSlot);
     void                   removeEndpointEngine(EndpointKind kind);
     bool                   hasEndpointEngine(EndpointKind kind) const;

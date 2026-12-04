@@ -4,6 +4,8 @@
 //
 
 #include "HDAOpenTransport.hpp"
+#include "../SST/IntelSST.hpp"
+#include "../AMD/AMDHDAController.hpp"
 #include <libkern/OSByteOrder.h>
 #include <libkern/OSAtomic.h>
 
@@ -66,6 +68,10 @@ bool HDAOpenTransport::init(OSObject *owner, IOInterruptEventSource::Action intr
 
     // Intel PCH HDAS quirk: force TC0 (snooped DMA) via PCI config TCSEL (0x44)
     const uint16_t pciVendor = mPci->configRead16(kIOPCIConfigVendorID);
+    const uint16_t pciDevice = mPci->configRead16(kIOPCIConfigDeviceID);
+    const uint32_t pciClass  = mPci->configRead32(kIOPCIConfigRevisionID) >> 8;
+    AMDHDAController::configurePciQuirks(mPci, pciVendor, pciDevice);
+
     if (pciVendor == 0x8086) {
         uint8_t tcsel = mPci->configRead8(0x44);
         mPci->configWrite8(0x44, static_cast<uint8_t>(tcsel & 0xF8u));
@@ -119,6 +125,8 @@ bool HDAOpenTransport::init(OSObject *owner, IOInterruptEventSource::Action intr
     mRirbVirt = reinterpret_cast<uint64_t *>(baseVirt + kRirbOffset);
     mCorbPhys = static_cast<uint64_t>(basePhys);
     mRirbPhys = static_cast<uint64_t>(basePhys + kRirbOffset);
+
+    IntelSST::decoupleDspForHostHda(this, pciVendor, pciClass);
 
     if (!resetController()) {
         return false;
