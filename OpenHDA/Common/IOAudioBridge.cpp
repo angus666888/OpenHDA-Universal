@@ -31,6 +31,7 @@ const OSMetaClass *IOAudioBridge::sEngMC         = nullptr;
 const OSMetaClass *IOAudioBridge::sStrMC         = nullptr;
 const OSMetaClass *IOAudioBridge::sLvlMC         = nullptr;
 const OSMetaClass *IOAudioBridge::sTogMC         = nullptr;
+const OSMetaClass *IOAudioBridge::sSelMC         = nullptr;
 void             **IOAudioBridge::sParentDevVptr = nullptr;
 void             **IOAudioBridge::sParentEngVptr = nullptr;
 void              *IOAudioBridge::sOurDevVtable[kIOAudioDeviceTotalSlots] = {};
@@ -110,6 +111,7 @@ bool IOAudioBridge::bind() {
     sStrMC = lookupMC("IOAudioStream");
     sLvlMC = lookupMC("IOAudioLevelControl");
     sTogMC = lookupMC("IOAudioToggleControl");
+    sSelMC = lookupMC("IOAudioSelectorControl");
 
     if (!sDevMC || !sEngMC || !sStrMC || !sLvlMC || !sTogMC) {
         return false;
@@ -388,25 +390,14 @@ bool IOAudioBridge::togInitSubType(OSObject *ctrl, bool initVal, UInt32 chID, co
 bool IOAudioBridge::selInitSingle(OSObject *ctrl, SInt32 selValue, const char *selDesc,
                                   UInt32 chID, const char *chName, UInt32 cntrlID, UInt32 subType, UInt32 usage) {
     if (!ctrl) return false;
-    using Fn = bool (*)(void *, SInt32, UInt32, const char *, UInt32, UInt32, UInt32, OSDictionary *);
-    if (!reinterpret_cast<Fn>(slotFn(objVptr(ctrl), Slot::Sel_Init))(
+    using InitFn = bool (*)(void *, SInt32, UInt32, const char *, UInt32, UInt32, UInt32, OSDictionary *);
+    if (!reinterpret_cast<InitFn>(slotFn(objVptr(ctrl), Slot::Sel_Init))(
             ctrl, selValue, chID, chName, cntrlID, subType, usage, nullptr)) {
         return false;
     }
-    OSArray *arr = OSArray::withCapacity(1);
-    OSDictionary *entry = OSDictionary::withCapacity(2);
-    OSNumber *valNum = OSNumber::withNumber(static_cast<unsigned long long>(static_cast<UInt32>(selValue)), 32);
-    OSString *descStr = OSString::withCString(selDesc ? selDesc : "");
-    if (arr && entry && valNum && descStr) {
-        entry->setObject("IOAudioSelectorControlSelectionValue", valNum);
-        entry->setObject("IOAudioSelectorControlSelectionDescriptionKey", descStr);
-        arr->setObject(entry);
-        reinterpret_cast<IORegistryEntry *>(ctrl)->setProperty("IOAudioSelectorControlAvailableSelections", arr);
-    }
-    if (descStr) descStr->release();
-    if (valNum)  valNum->release();
-    if (entry)   entry->release();
-    if (arr)     arr->release();
+    using AddFn = IOReturn (*)(void *, SInt32, const char *);
+    reinterpret_cast<AddFn>(slotFn(objVptr(ctrl), Slot::Sel_AddSelection))(
+        ctrl, selValue, selDesc ? selDesc : "");
     return true;
 }
 

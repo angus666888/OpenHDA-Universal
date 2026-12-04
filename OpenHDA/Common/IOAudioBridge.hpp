@@ -105,7 +105,8 @@ namespace Slot {
     // IOAudioLevelControl / IOAudioToggleControl
     static constexpr size_t Lvl_Init = 348;
     static constexpr size_t Tog_Init = 348;
-    static constexpr size_t Sel_Init = 348;
+    static constexpr size_t Sel_Init         = 348; // clang -fdump-vtable-layouts verified
+    static constexpr size_t Sel_AddSelection = 349; // addAvailableSelection(SInt32, const char*)
 } // namespace Slot
 
 // Function pointer types for virtual dispatch
