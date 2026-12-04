@@ -297,6 +297,29 @@ bool EngineImpl::createAudioControls() {
         muteCtrl->release();
     }
 
+    // Publish native AppleHDA IOAudioSelectorControl ('outp'/'inpt') so macOS Control Center
+    // & Sound Settings display the exact hardware icon (Headphones vs Internal Speakers vs Mic).
+    {
+        SInt32 selVal = 0x6973706B; // 'ispk'
+        const char *selDesc = "IntSpeakers";
+        switch (mKind) {
+            case EndpointKind::Speaker:     selVal = 0x6973706B; selDesc = "IntSpeakers"; break; // 'ispk'
+            case EndpointKind::Headphone:   selVal = 0x6864706E; selDesc = "Headphones";  break; // 'hdpn'
+            case EndpointKind::SpdifOut:    selVal = 0x73706466; selDesc = "DigitalOut";  break; // 'spdf'
+            case EndpointKind::InternalMic: selVal = 0x696D6963; selDesc = "InternalMic"; break; // 'imic'
+            case EndpointKind::ExternalMic: selVal = 0x656D6963; selDesc = "ExternalMic"; break; // 'emic'
+        }
+        if (OSObject *sc = IOAudioBridge::allocSelectorControl()) {
+            if (IOAudioBridge::selInitSingle(sc, selVal, selDesc,
+                                             kIOAudioControlChannelIDAll, "All Channels",
+                                             0, usage, usage)) {
+                IOAudioBridge::ctlSetReadOnlyFlag(sc);
+                IOAudioBridge::engAddDefaultAudioControl(mOwner, sc);
+            }
+            sc->release();
+        }
+    }
+
     if (isExternal()) {
         if (OSObject *jc = IOAudioBridge::allocToggleControl()) {
             if (IOAudioBridge::togInitSubType(jc, false, kIOAudioControlChannelIDAll,

@@ -105,6 +105,7 @@ namespace Slot {
     // IOAudioLevelControl / IOAudioToggleControl
     static constexpr size_t Lvl_Init = 348;
     static constexpr size_t Tog_Init = 348;
+    static constexpr size_t Sel_Init = 348;
 } // namespace Slot
 
 // Function pointer types for virtual dispatch
@@ -147,6 +148,7 @@ public:
     static OSObject *allocStream();
     static OSObject *allocLevelControl();
     static OSObject *allocToggleControl();
+    static OSObject *allocSelectorControl();
 
     // --- Clean typed wrappers over live vtable slots ---
     // IOService / IOAudioDevice
@@ -197,6 +199,8 @@ public:
                             UInt32 cntrlID, UInt32 usage);
     static bool     togInitSubType(OSObject *ctrl, bool initVal, UInt32 chID, const char *chName,
                                    UInt32 cntrlID, UInt32 subType, UInt32 usage);
+    static bool     selInitSingle(OSObject *ctrl, SInt32 selValue, const char *selDesc,
+                                  UInt32 chID, const char *chName, UInt32 cntrlID, UInt32 subType, UInt32 usage);
     static void     ctlSetIntValueChangeHandler(OSObject *ctrl, AudioControlIntHandler handler, OSObject *target);
     static void     ctlSetReadOnlyFlag(OSObject *ctrl);
     static IOReturn ctlHardwareValueChanged(OSObject *ctrl, SInt32 newVal);
@@ -256,6 +260,7 @@ private:
     static const OSMetaClass *sStrMC;
     static const OSMetaClass *sLvlMC;
     static const OSMetaClass *sTogMC;
+    static const OSMetaClass *sSelMC;
 
     static void             **sParentDevVptr;
     static void             **sParentEngVptr;

@@ -202,7 +202,8 @@ DynamicAudioEngineObj *IOAudioBridge::allocEngine(EngineImpl *impl) {
 
 OSObject *IOAudioBridge::allocStream()        { return sStrMC ? sStrMC->alloc() : nullptr; }
 OSObject *IOAudioBridge::allocLevelControl()  { return sLvlMC ? sLvlMC->alloc() : nullptr; }
-OSObject *IOAudioBridge::allocToggleControl() { return sTogMC ? sTogMC->alloc() : nullptr; }
+OSObject *IOAudioBridge::allocToggleControl()   { return sTogMC ? sTogMC->alloc() : nullptr; }
+OSObject *IOAudioBridge::allocSelectorControl() { return sSelMC ? sSelMC->alloc() : nullptr; }
 
 // --- Typed virtual dispatch helpers ---
 bool IOAudioBridge::devInit(DynamicAudioDeviceObj *dev, OSDictionary *props) {
@@ -382,6 +383,31 @@ bool IOAudioBridge::togInitSubType(OSObject *ctrl, bool initVal, UInt32 chID, co
     using Fn = bool (*)(void *, bool, UInt32, const char *, UInt32, UInt32, UInt32, OSDictionary *);
     return reinterpret_cast<Fn>(slotFn(objVptr(ctrl), Slot::Tog_Init))(
         ctrl, initVal, chID, chName, cntrlID, subType, usage, nullptr);
+}
+
+bool IOAudioBridge::selInitSingle(OSObject *ctrl, SInt32 selValue, const char *selDesc,
+                                  UInt32 chID, const char *chName, UInt32 cntrlID, UInt32 subType, UInt32 usage) {
+    if (!ctrl) return false;
+    using Fn = bool (*)(void *, SInt32, UInt32, const char *, UInt32, UInt32, UInt32, OSDictionary *);
+    if (!reinterpret_cast<Fn>(slotFn(objVptr(ctrl), Slot::Sel_Init))(
+            ctrl, selValue, chID, chName, cntrlID, subType, usage, nullptr)) {
+        return false;
+    }
+    OSArray *arr = OSArray::withCapacity(1);
+    OSDictionary *entry = OSDictionary::withCapacity(2);
+    OSNumber *valNum = OSNumber::withNumber(static_cast<unsigned long long>(static_cast<UInt32>(selValue)), 32);
+    OSString *descStr = OSString::withCString(selDesc ? selDesc : "");
+    if (arr && entry && valNum && descStr) {
+        entry->setObject("IOAudioSelectorControlSelectionValue", valNum);
+        entry->setObject("IOAudioSelectorControlSelectionDescriptionKey", descStr);
+        arr->setObject(entry);
+        reinterpret_cast<IORegistryEntry *>(ctrl)->setProperty("IOAudioSelectorControlAvailableSelections", arr);
+    }
+    if (descStr) descStr->release();
+    if (valNum)  valNum->release();
+    if (entry)   entry->release();
+    if (arr)     arr->release();
+    return true;
 }
 
 void IOAudioBridge::ctlSetIntValueChangeHandler(OSObject *ctrl, AudioControlIntHandler handler, OSObject *target) {

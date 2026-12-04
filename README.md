@@ -1,6 +1,6 @@
 # OpenHDA-Universal
 
-面向 macOS 26（x86_64）的纯 `IOAudioFamily` 单 kext 通用 HD Audio 驱动：零外部 kext 依赖、零系统分区修改、完整保留 SIP 与 `AppleUSBAudio`，内置 Intel HDA 1.0 规范免配置自动路由，同时支持 AppleALC 参考配置导入与 Linux `codec#0` 一键提取定制。平替VoodooHDA，自动扫描配置，AppleHDA原生音质。可选OpenDolby做音质优化处理。
+面向 macOS 26（x86_64）的纯 `IOAudioFamily` 单 kext 通用 HD Audio 驱动：零外部 kext 依赖、零系统分区修改、完整保留 SIP 与 `AppleUSBAudio`，内置 Intel HDA 1.0 规范免配置自动路由，同时支持 AppleALC 参考配置导入与 Linux `codec#0` 一键提取定制。
 
 ---
 
