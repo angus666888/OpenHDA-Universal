@@ -100,9 +100,11 @@ void DeviceImpl::onInterrupt(OSObject *owner, IOInterruptEventSource *, int) {
 void DeviceImpl::onUnsolEvent(void *ctx, uint8_t cad, uint8_t tag) {
     auto *self = static_cast<DeviceImpl *>(ctx);
     if (self && cad == self->mCore.codecAddress()) {
+        self->mCore.ensureActivePower();
         if (self->mCore.handleUnsolEvent(tag)) {
             self->syncJackStates();
         }
+        self->scheduleIdleCheck();
     }
 }
 
@@ -123,8 +125,43 @@ void DeviceImpl::onJackPoll(OSObject *owner, IOTimerEventSource *sender) {
         if (obj->impl->mCore.pollJackSense()) {
             obj->impl->syncJackStates();
         }
-        if (sender) sender->setTimeoutMS(2000);
+        if (sender) sender->setTimeoutMS(5000);
     }
+}
+
+bool DeviceImpl::anyEngineRunning() const {
+    for (uint32_t i = 0; i < mEngineCount; ++i) {
+        if (mEngines[i] && mEngines[i]->isRunning()) return true;
+    }
+    return false;
+}
+
+void DeviceImpl::scheduleIdleCheck() {
+    if (!mIdleTimer) return;
+    if (anyEngineRunning()) {
+        mIdleTimer->cancelTimeout();
+    } else {
+        mIdleTimer->setTimeoutMS(15000);
+    }
+}
+
+void DeviceImpl::onEngineActivity(void *ctx, bool active) {
+    auto *self = static_cast<DeviceImpl *>(ctx);
+    if (!self) return;
+    if (active) {
+        if (self->mIdleTimer) self->mIdleTimer->cancelTimeout();
+    } else {
+        self->scheduleIdleCheck();
+    }
+}
+
+void DeviceImpl::onIdleTimeout(OSObject *owner, IOTimerEventSource *) {
+    auto *obj = reinterpret_cast<DynamicAudioDeviceObj *>(owner);
+    if (!obj || !obj->impl) return;
+    DeviceImpl *self = obj->impl;
+    if (self->anyEngineRunning()) return;
+    self->mCore.enterIdlePower();
+    self->mTransport.enterIdle();
 }
 
 bool DeviceImpl::hasEndpointEngine(EndpointKind kind) const {
@@ -216,6 +253,7 @@ bool DeviceImpl::addEndpointEngine(EndpointKind kind, uint8_t dmaSlot) {
     void *engMem = IOMalloc(sizeof(EngineImpl));
     if (!engMem) return false;
     auto *eng = ::new (DevPlacementTag{}, engMem) EngineImpl();
+    eng->setActivityCallback(this, &DeviceImpl::onEngineActivity);
     if (!eng->configure(&mTransport, &mCore, kind, dmaSlot)) {
         eng->~EngineImpl();
         IOFree(eng, sizeof(EngineImpl));
@@ -321,12 +359,22 @@ bool DeviceImpl::initHardware(DynamicAudioDeviceObj *owner, IOService *provider)
 
     syncJackStates();
 
-    mJackTimer = IOTimerEventSource::timerEventSource(reinterpret_cast<OSObject *>(mOwner), &DeviceImpl::onJackPoll);
-    if (mJackTimer && mWorkLoop->addEventSource(mJackTimer) == kIOReturnSuccess) {
-        mJackTimer->setTimeoutMS(2000);
-    } else if (mJackTimer) {
-        mJackTimer->release();
-        mJackTimer = nullptr;
+    if (!mCore.hasUnsolJackDetect()) {
+        mJackTimer = IOTimerEventSource::timerEventSource(reinterpret_cast<OSObject *>(mOwner), &DeviceImpl::onJackPoll);
+        if (mJackTimer && mWorkLoop->addEventSource(mJackTimer) == kIOReturnSuccess) {
+            mJackTimer->setTimeoutMS(5000);
+        } else if (mJackTimer) {
+            mJackTimer->release();
+            mJackTimer = nullptr;
+        }
+    }
+
+    mIdleTimer = IOTimerEventSource::timerEventSource(reinterpret_cast<OSObject *>(mOwner), &DeviceImpl::onIdleTimeout);
+    if (mIdleTimer && mWorkLoop->addEventSource(mIdleTimer) == kIOReturnSuccess) {
+        mIdleTimer->setTimeoutMS(15000);
+    } else if (mIdleTimer) {
+        mIdleTimer->release();
+        mIdleTimer = nullptr;
     }
 
     IOLog("OpenHDA: ready (%s, %u independent audio engines)\n", prof.name, mEngineCount);
@@ -335,6 +383,7 @@ bool DeviceImpl::initHardware(DynamicAudioDeviceObj *owner, IOService *provider)
 
 void DeviceImpl::onStop(IOService *) {
     if (mJackTimer) mJackTimer->cancelTimeout();
+    if (mIdleTimer) mIdleTimer->cancelTimeout();
     for (uint32_t i = 0; i < mEngineCount; ++i) {
         if (mEngines[i]) mEngines[i]->performAudioEngineStop();
     }
@@ -347,6 +396,12 @@ void DeviceImpl::onFree() {
         if (mWorkLoop) mWorkLoop->removeEventSource(mJackTimer);
         mJackTimer->release();
         mJackTimer = nullptr;
+    }
+    if (mIdleTimer) {
+        mIdleTimer->cancelTimeout();
+        if (mWorkLoop) mWorkLoop->removeEventSource(mIdleTimer);
+        mIdleTimer->release();
+        mIdleTimer = nullptr;
     }
     mWorkLoop = nullptr;
     for (uint32_t i = 0; i < mEngineCount; ++i) {
@@ -367,6 +422,7 @@ IOReturn DeviceImpl::performPowerStateChange(AudioDevicePowerState oldPowerState
 
     if (newPowerState == kAudioDeviceSleep && oldPowerState != kAudioDeviceSleep) {
         if (mJackTimer) mJackTimer->cancelTimeout();
+    if (mIdleTimer) mIdleTimer->cancelTimeout();
         for (uint32_t i = 0; i < mEngineCount; ++i) {
             if (mEngines[i]) mEngines[i]->performAudioEngineStop();
         }
@@ -380,7 +436,8 @@ IOReturn DeviceImpl::performPowerStateChange(AudioDevicePowerState oldPowerState
                 if (mEngines[i]) mEngines[i]->restoreStreamsAfterWake();
             }
             if (mOwner) IOAudioBridge::devFlushAudioControls(mOwner);
-            if (mJackTimer) mJackTimer->setTimeoutMS(2000);
+            if (mJackTimer) mJackTimer->setTimeoutMS(5000);
+            scheduleIdleCheck();
         }
     }
     return kIOReturnSuccess;

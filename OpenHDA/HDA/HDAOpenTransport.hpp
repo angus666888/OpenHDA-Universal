@@ -58,6 +58,9 @@ public:
     // Controller reset & power transitions
     bool resetController();
     void stopController();
+    void enterIdle();
+    void ensureAwake();
+    bool isIdle() const { return mIdle; }
     bool resumeController();
 
     // Codec discovery & verb bus
@@ -120,6 +123,7 @@ private:
     UnsolCallback             mUnsolCb     = nullptr;
     StreamWrapCallback        mWrapCb      = nullptr;
     bool                      mDebugLog    = false;
+    bool                      mIdle        = false;
 };
 
 } // namespace OpenHDA

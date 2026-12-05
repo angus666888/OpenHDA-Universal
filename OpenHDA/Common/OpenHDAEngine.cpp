@@ -350,6 +350,8 @@ void EngineImpl::updateJackConnected(bool connected) {
 
 IOReturn EngineImpl::performAudioEngineStart() {
     if (!mTransport || !mOwner) return kIOReturnNotReady;
+    if (mActCb) mActCb(mActCtx, true);
+    if (mCore) mCore->ensureActivePower();
 
     if (mDma.ringVirt) bzero(mDma.ringVirt, mDma.activeBytes);
     if (mMixBuf)       bzero(mMixBuf, mMixBytes);
@@ -437,6 +439,7 @@ IOReturn EngineImpl::performAudioEngineStop() {
         bzero(mMixBuf, mMixBytes);
     }
     __asm__ volatile("sfence" ::: "memory");
+    if (mActCb) mActCb(mActCtx, false);
     return kIOReturnSuccess;
 }
 

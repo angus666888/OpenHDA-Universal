@@ -233,6 +233,28 @@ void HDAOpenTransport::stopController() {
     if (!mRegs) return;
     write32(HDA_REG_INTCTL, 0);
     stopCorbRirb();
+    mIdle = false;
+}
+
+void HDAOpenTransport::enterIdle() {
+    if (!mRegs || !mVerbLock) return;
+    IOLockLock(mVerbLock);
+    if (!mIdle) {
+        write16(HDA_REG_WAKEEN, 0x7FFFu);
+        stopCorbRirb();
+        mIdle = true;
+    }
+    IOLockUnlock(mVerbLock);
+}
+
+void HDAOpenTransport::ensureAwake() {
+    if (!mRegs || !mVerbLock || !mIdle) return;
+    IOLockLock(mVerbLock);
+    if (mIdle) {
+        initCorbRirb();
+        mIdle = false;
+    }
+    IOLockUnlock(mVerbLock);
 }
 
 bool HDAOpenTransport::resumeController() {
@@ -306,6 +328,10 @@ bool HDAOpenTransport::sendVerb(uint8_t cad, uint8_t nid, uint32_t verb, uint32_
     uint32_t respVal = 0;
 
     IOLockLock(mVerbLock);
+    if (mIdle) {
+        initCorbRirb();
+        mIdle = false;
+    }
 
     mCorbWp = static_cast<uint16_t>((mCorbWp + 1) % kCorbEntries);
     mCorbVirt[mCorbWp] = OSSwapHostToLittleInt32(cmd);
@@ -397,6 +423,18 @@ void HDAOpenTransport::handleInterrupt() {
     if ((intsts & HDA_INT_GIE) == 0) return;
 
     if (intsts & HDA_INT_CIE) {
+        const uint16_t ssts = read16(HDA_REG_STATESTS);
+        if (ssts != 0) {
+            write16(HDA_REG_STATESTS, ssts);
+            if (mIdle) {
+                ensureAwake();
+                if (mUnsolCb) {
+                    for (uint8_t c = 0; c < 15; ++c) {
+                        if (ssts & (1u << c)) mUnsolCb(mCbCtx, c, 0x01u);
+                    }
+                }
+            }
+        }
         const uint8_t rsts = read8(HDA_REG_RIRBSTS);
         if (rsts & HDA_RIRBSTS_INT) {
             drainRirbUnsolicited();

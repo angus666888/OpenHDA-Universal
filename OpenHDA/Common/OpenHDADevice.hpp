@@ -38,6 +38,10 @@ private:
     static void onUnsolEvent(void *ctx, uint8_t cad, uint8_t tag);
     static void onStreamWrap(void *ctx, uint8_t streamIndex);
     static void onJackPoll(OSObject *owner, IOTimerEventSource *sender);
+    static void onIdleTimeout(OSObject *owner, IOTimerEventSource *sender);
+    static void onEngineActivity(void *ctx, bool active);
+    bool        anyEngineRunning() const;
+    void        scheduleIdleCheck();
 
     DynamicAudioDeviceObj *mOwner     = nullptr;
     HDAOpenTransport       mTransport;
@@ -54,6 +58,7 @@ private:
     bool                   mAllowInput              = true;
     IOWorkLoop            *mWorkLoop  = nullptr;
     IOTimerEventSource    *mJackTimer = nullptr;
+    IOTimerEventSource    *mIdleTimer = nullptr;
 };
 
 } // namespace OpenHDA

@@ -42,6 +42,8 @@ public:
     bool         isExternal() const   { return mKind == EndpointKind::Headphone   || mKind == EndpointKind::ExternalMic; }
     EndpointKind kind() const         { return mKind; }
     uint8_t      streamIndex() const  { return mDma.streamIndex; }
+    bool         isRunning() const    { return mRunning; }
+    void         setActivityCallback(void *ctx, void (*cb)(void *, bool)) { mActCtx = ctx; mActCb = cb; }
 
     // Called from IOAudioBridge dynamic vtable hooks
     bool     initHardware(DynamicAudioEngineObj *owner, IOService *provider);
@@ -85,6 +87,8 @@ private:
     EndpointKind           mKind          = EndpointKind::Speaker;
     uint8_t                mDmaSlot       = 0;
     bool                   mRunning       = false;
+    void                  *mActCtx        = nullptr;
+    void                 (*mActCb)(void *, bool) = nullptr;
 
     HDAStreamDMA           mDma{};
     OSObject              *mStream        = nullptr;

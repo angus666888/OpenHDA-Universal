@@ -151,6 +151,9 @@ public:
 
     // D0 / D3 Power Management
     void setPowerState(bool d0);
+    void enterIdlePower();
+    void ensureActivePower();
+    bool hasUnsolJackDetect() const { return mProfile.headphone.unsolTag != 0; }
 
     // Read back live codec registers to IOLog for bring-up diagnostics
     void dumpHardwareState() const;
@@ -191,6 +194,7 @@ private:
     bool              mUsedBuiltin    = false;
     bool              mMuxOutExternal = false;
     bool              mMuxInExternal  = false;
+    bool              mInIdlePower    = false;
     HDACodecProfile   mProfile{};
 
     bool              mHpPlugged     = false;

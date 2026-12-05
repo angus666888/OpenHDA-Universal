@@ -937,8 +937,35 @@ void HDACore::clearInputPathStream(bool isExtMic) {
     mTransport->sendVerb(mCad, p.adcNid, HDA_VERB_SET_CHANNEL_STREAMID, 0);
 }
 
+void HDACore::enterIdlePower() {
+    if (!mTransport || mInIdlePower) return;
+    setNodePower(mProfile.afgNid, 0x03);
+    mInIdlePower = true;
+}
+
+void HDACore::ensureActivePower() {
+    if (!mTransport || !mInIdlePower) return;
+    mTransport->ensureAwake();
+    setNodePower(mProfile.afgNid, 0x00);
+    IOSleep(10);
+    setNodePower(mProfile.speaker.dacNid, 0x00);
+    setNodePower(mProfile.speaker.pinNid, 0x00);
+    setNodePower(mProfile.headphone.dacNid, 0x00);
+    setNodePower(mProfile.headphone.pinNid, 0x00);
+    setNodePower(mProfile.spdifOut.dacNid, 0x00);
+    setNodePower(mProfile.spdifOut.pinNid, 0x00);
+    setNodePower(mProfile.internalMic.adcNid, 0x00);
+    setNodePower(mProfile.internalMic.mixerNid, 0x00);
+    setNodePower(mProfile.internalMic.pinNid, 0x00);
+    setNodePower(mProfile.externalMic.adcNid, 0x00);
+    setNodePower(mProfile.externalMic.mixerNid, 0x00);
+    setNodePower(mProfile.externalMic.pinNid, 0x00);
+    mInIdlePower = false;
+}
+
 void HDACore::setPowerState(bool d0) {
     if (d0) {
+        mInIdlePower = false;
         initCodecHardware();
     } else {
         if (mProfile.speaker.pinNid && mProfile.speaker.pinHasMute) {
