@@ -19,6 +19,8 @@
 #include "../HDA/HDACore.hpp"
 #include "OpenHDAEngine.hpp"
 
+class OpenHDABootDriver;
+
 namespace OpenHDA {
 
 class DeviceImpl {
@@ -32,6 +34,9 @@ public:
     IOReturn performPowerStateChange(AudioDevicePowerState oldPowerState,
                                      AudioDevicePowerState newPowerState,
                                      UInt32 *microsecondsUntilComplete);
+    void     setBootDriver(OpenHDABootDriver *boot) { mBootDriver = boot; }
+    void     handlePmSuspend();
+    void     handlePmResume();
 
 private:
     static void onInterrupt(OSObject *owner, IOInterruptEventSource *src, int count);
@@ -43,7 +48,8 @@ private:
     bool        anyEngineRunning() const;
     void        scheduleIdleCheck();
 
-    DynamicAudioDeviceObj *mOwner     = nullptr;
+    DynamicAudioDeviceObj *mOwner      = nullptr;
+    OpenHDABootDriver     *mBootDriver = nullptr;
     HDAOpenTransport       mTransport;
     HDACore                mCore;
     static constexpr uint32_t kMaxEngines = 6;
@@ -71,21 +77,29 @@ public:
     virtual bool start(IOService *provider) override;
     virtual void stop(IOService *provider) override;
     virtual void free() override;
+    virtual IOReturn setPowerState(unsigned long powerStateOrdinal,
+                                   IOService *whatDevice) override;
     virtual IOReturn callPlatformFunction(const OSSymbol *functionName,
                                           bool waitForFunction,
                                           void *param1, void *param2,
                                           void *param3, void *param4) override;
 
+    void        requestPowerOff();
+    void        ensurePoweredOnSync();
+    static void sEnsurePoweredOnSync(void *ctx);
+
 private:
     static void onPollTimer(OSObject *owner, IOTimerEventSource *sender);
     void        tryBindAndStartAudio();
 
-    IOPCIDevice                     *mPci         = nullptr;
-    IOWorkLoop                      *mWorkLoop    = nullptr;
-    IOTimerEventSource              *mTimer       = nullptr;
-    OpenHDA::DynamicAudioDeviceObj  *mAudioDev    = nullptr;
-    uint32_t                         mPollTicks   = 0;
-    bool                             mRequestedLoad = false;
+    IOPCIDevice                     *mPci             = nullptr;
+    IOWorkLoop                      *mWorkLoop        = nullptr;
+    IOTimerEventSource              *mTimer           = nullptr;
+    OpenHDA::DynamicAudioDeviceObj  *mAudioDev        = nullptr;
+    uint32_t                         mPollTicks       = 0;
+    bool                             mRequestedLoad   = false;
+    volatile int32_t                 mWantPowerOn     = 1;
+    volatile int32_t                 mHardwarePowerOn = 1;
 };
 
 #endif // OPENHDA_DEVICE_HPP

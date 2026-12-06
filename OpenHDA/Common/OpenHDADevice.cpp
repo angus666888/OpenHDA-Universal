@@ -8,6 +8,7 @@
 #include "../SST/IntelSST.hpp"
 #include "../AMD/AMDHDAController.hpp"
 #include <IOKit/IOLib.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <pexpert/pexpert.h>
 
 namespace OpenHDA {
@@ -150,9 +151,7 @@ void DeviceImpl::onEngineActivity(void *ctx, bool active) {
     if (!self) return;
     if (active) {
         if (self->mIdleTimer) self->mIdleTimer->cancelTimeout();
-        if (self->mOwner) {
-            reinterpret_cast<IOService *>(self->mOwner)->setProperty("OpenHDAPowerState", "D0 (active)");
-        }
+        if (self->mBootDriver) self->mBootDriver->ensurePoweredOnSync();
     } else {
         self->scheduleIdleCheck();
     }
@@ -163,10 +162,26 @@ void DeviceImpl::onIdleTimeout(OSObject *owner, IOTimerEventSource *) {
     if (!obj || !obj->impl) return;
     DeviceImpl *self = obj->impl;
     if (self->anyEngineRunning()) return;
-    self->mCore.enterIdlePower();
-    self->mTransport.enterIdle();
-    if (self->mOwner) {
-        reinterpret_cast<IOService *>(self->mOwner)->setProperty("OpenHDAPowerState", "D3hot (idle)");
+    if (self->mBootDriver) {
+        self->mBootDriver->requestPowerOff();
+    }
+}
+
+void DeviceImpl::handlePmSuspend() {
+    // Runs on IOKit PM thread: never touch mWorkLoop to avoid gate deadlock with ensurePoweredOnSync()
+    mCore.enterIdlePower();
+    mTransport.enterSystemD3();
+    if (mOwner) {
+        reinterpret_cast<IOService *>(mOwner)->setProperty("OpenHDAPowerState", "D3hot (Off)");
+    }
+}
+
+void DeviceImpl::handlePmResume() {
+    // Runs on IOKit PM thread after parent IOPCIDevice has restored D0 + ACPI _PS0
+    mTransport.resumeFromSystemD3();
+    mCore.setPowerState(true);
+    if (mOwner) {
+        reinterpret_cast<IOService *>(mOwner)->setProperty("OpenHDAPowerState", "D0 (Active)");
     }
 }
 
@@ -308,6 +323,9 @@ bool DeviceImpl::initHardware(DynamicAudioDeviceObj *owner, IOService *provider)
     mWorkLoop = wl;
 
     mTransport.setCallbacks(this, &DeviceImpl::onUnsolEvent, &DeviceImpl::onStreamWrap);
+    if (mBootDriver) {
+        mTransport.setPowerWakeCallback(mBootDriver, &OpenHDABootDriver::sEnsurePoweredOnSync);
+    }
     if (!mTransport.init(reinterpret_cast<OSObject *>(mOwner), &DeviceImpl::onInterrupt, pci, wl, debugFlag != 0)) {
         return false;
     }
@@ -338,7 +356,10 @@ bool DeviceImpl::initHardware(DynamicAudioDeviceObj *owner, IOService *provider)
     IOAudioBridge::devSetShortName(mOwner, "OpenHDA");
     IOAudioBridge::devSetManufacturer(mOwner, "OpenHDA");
     IOAudioBridge::devSetTransportType(mOwner, kIOAudioDeviceTransportTypeBuiltIn);
-    IOAudioBridge::devSetFamilyManagePower(mOwner, true);
+    // Let OpenHDABootDriver be the sole IOPowerManagement child of IOPCIDevice (HDAS)
+    // so idle changePowerStateTo(0) drops parent HDAS CurrentPowerState -> 0 and runs ACPI _PS3.
+    IOAudioBridge::devSetFamilyManagePower(mOwner, false);
+    reinterpret_cast<IOService *>(mOwner)->setProperty("OpenHDAPowerState", "D0 (Active)");
 
     const auto &prof = mCore.profile();
     const bool isAllMode = (mCore.effectiveDmaMode() == HDADmaMode::AllFeasible);
@@ -454,6 +475,17 @@ IOReturn DeviceImpl::performPowerStateChange(AudioDevicePowerState oldPowerState
 // ============================================================================
 // OpenHDABootDriver: Early-boot PCI matcher that waits for IOAudioFamily
 // ============================================================================
+enum : unsigned long {
+    kOpenHDAPowerStateOff   = 0, // PCI D3hot + ACPI _PS3
+    kOpenHDAPowerStateOn    = 1, // PCI D0 + ACPI _PS0
+    kOpenHDAPowerStateCount = 2
+};
+
+static IOPMPowerState gOpenHDAPowerStates[kOpenHDAPowerStateCount] = {
+    { kIOPMPowerStateVersion1, 0,                 0,           0,           0, 0, 0, 0, 0, 0, 0, 0 },
+    { kIOPMPowerStateVersion1, kIOPMDeviceUsable, kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0 }
+};
+
 #define super IOService
 OSDefineMetaClassAndStructors(OpenHDABootDriver, IOService)
 
@@ -465,6 +497,17 @@ bool OpenHDABootDriver::start(IOService *provider) {
         IOLog("OpenHDA: boot driver provider is not IOPCIDevice\n");
         return false;
     }
+
+    mWantPowerOn     = 1;
+    mHardwarePowerOn = 1;
+
+    // Enable native PCI D3hot power management & join HDAS IOPowerManagement tree
+    mPci->enablePCIPowerManagement(kPCIPMCSPowerStateD3);
+    PMinit();
+    provider->joinPMtree(this);
+    registerPowerDriver(this, gOpenHDAPowerStates, kOpenHDAPowerStateCount);
+    changePowerStateTo(kOpenHDAPowerStateOn);
+    setProperty("OpenHDAPowerState", "D0 (Active)");
 
     IOLog("OpenHDA: boot driver attached to PCI %04X:%04X, waiting for IOAudioFamily...\n",
           mPci->configRead16(kIOPCIConfigVendorID),
@@ -519,6 +562,7 @@ void OpenHDABootDriver::tryBindAndStartAudio() {
     void *devMem = IOMalloc(sizeof(OpenHDA::DeviceImpl));
     if (!devMem) return;
     auto *devImpl = ::new (OpenHDA::DevPlacementTag{}, devMem) OpenHDA::DeviceImpl();
+    devImpl->setBootDriver(this);
 
     mAudioDev = OpenHDA::IOAudioBridge::allocDevice(devImpl);
     if (!mAudioDev) {
@@ -576,7 +620,56 @@ IOReturn OpenHDABootDriver::callPlatformFunction(const OSSymbol *functionName,
     return super::callPlatformFunction(functionName, waitForFunction, param1, param2, param3, param4);
 }
 
+IOReturn OpenHDABootDriver::setPowerState(unsigned long powerStateOrdinal, IOService *whatDevice) {
+    (void)whatDevice;
+    if (powerStateOrdinal == kOpenHDAPowerStateOff) {
+        if (__atomic_load_n(&mHardwarePowerOn, __ATOMIC_ACQUIRE) != 0) {
+            if (mAudioDev && mAudioDev->impl) {
+                mAudioDev->impl->handlePmSuspend();
+            }
+            __atomic_store_n(&mHardwarePowerOn, 0, __ATOMIC_RELEASE);
+            setProperty("OpenHDAPowerState", "D3hot (Off)");
+        }
+    } else {
+        if (__atomic_load_n(&mHardwarePowerOn, __ATOMIC_ACQUIRE) == 0) {
+            if (mAudioDev && mAudioDev->impl) {
+                mAudioDev->impl->handlePmResume();
+            }
+            __atomic_store_n(&mHardwarePowerOn, 1, __ATOMIC_RELEASE);
+            setProperty("OpenHDAPowerState", "D0 (Active)");
+        }
+    }
+    return kIOPMAckImplied;
+}
+
+void OpenHDABootDriver::requestPowerOff() {
+    __atomic_store_n(&mWantPowerOn, 0, __ATOMIC_RELEASE);
+    changePowerStateTo(kOpenHDAPowerStateOff);
+}
+
+void OpenHDABootDriver::ensurePoweredOnSync() {
+    __atomic_store_n(&mWantPowerOn, 1, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&mHardwarePowerOn, __ATOMIC_ACQUIRE) != 0 &&
+        getPowerState() == kOpenHDAPowerStateOn) {
+        return;
+    }
+    changePowerStateTo(kOpenHDAPowerStateOn);
+    for (int i = 0; i < 500; ++i) {
+        if (__atomic_load_n(&mHardwarePowerOn, __ATOMIC_ACQUIRE) != 0 &&
+            getPowerState() == kOpenHDAPowerStateOn) {
+            break;
+        }
+        IOSleep(1);
+    }
+}
+
+void OpenHDABootDriver::sEnsurePoweredOnSync(void *ctx) {
+    auto *self = static_cast<OpenHDABootDriver *>(ctx);
+    if (self) self->ensurePoweredOnSync();
+}
+
 void OpenHDABootDriver::stop(IOService *provider) {
+    PMstop();
     OpenHDA::unregisterDspHook(nullptr);
     if (mTimer) {
         mTimer->cancelTimeout();

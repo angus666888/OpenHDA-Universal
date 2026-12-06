@@ -487,7 +487,11 @@ IOReturn EngineImpl::performFormatChange(void *,
         mCore->configureOutputPathStream(isExternal(), mDma.streamTag, fmtWord, mKind == EndpointKind::SpdifOut);
     }
 
-    if (wasRunning) performAudioEngineStart();
+    if (wasRunning) {
+        performAudioEngineStart();
+    } else if (mActCb) {
+        mActCb(mActCtx, false);
+    }
     return kIOReturnSuccess;
 }
 
@@ -731,6 +735,7 @@ IOReturn EngineImpl::volumeChanged(OSObject *target, IOAudioControl *ctrl, SInt3
     } else {
         self->mCore->setPathOutputVolume(self->isExternal(), self->mVolL, self->mVolR);
     }
+    if (self->mActCb && !self->mRunning) self->mActCb(self->mActCtx, false);
     return kIOReturnSuccess;
 }
 
@@ -743,6 +748,7 @@ IOReturn EngineImpl::muteChanged(OSObject *target, IOAudioControl *, SInt32, SIn
     } else {
         self->mCore->setPathOutputMute(self->isExternal(), newVal != 0);
     }
+    if (self->mActCb && !self->mRunning) self->mActCb(self->mActCtx, false);
     return kIOReturnSuccess;
 }
 

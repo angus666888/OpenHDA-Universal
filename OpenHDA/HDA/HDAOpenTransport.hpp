@@ -43,6 +43,7 @@ struct HDAStreamDMA {
 
 using UnsolCallback      = void (*)(void *ctx, uint8_t cad, uint8_t tag);
 using StreamWrapCallback = void (*)(void *ctx, uint8_t streamIndex);
+using PowerWakeCallback  = void (*)(void *ctx);
 
 class HDAOpenTransport {
 public:
@@ -55,13 +56,15 @@ public:
     bool init(OSObject *owner, IOInterruptEventSource::Action intrAction, IOPCIDevice *pci, IOWorkLoop *workLoop, bool debugLog = false);
     void release();
 
-    // Controller reset & power transitions
+    // Controller reset & power transitions (driven by IOKit IOPowerManagement)
     bool resetController();
     void stopController();
-    void enterIdle();
+    void enterSystemD3();
+    void resumeFromSystemD3();
     void ensureAwake();
-    bool isIdle() const { return mIdle; }
+    bool isIdle() const { return __atomic_load_n(&mIdle, __ATOMIC_ACQUIRE) != 0; }
     bool resumeController();
+    void setPowerWakeCallback(void *ctx, PowerWakeCallback cb) { mPowerWakeCtx = ctx; mPowerWakeCb = cb; }
 
     // Codec discovery & verb bus
     uint16_t getCodecMask() const { return mCodecMask; }
@@ -94,7 +97,7 @@ public:
 private:
     bool initCorbRirb();
     void stopCorbRirb();
-    void wakeFromIdleLocked();
+    void resumeFromSystemD3Locked();
     void drainRirbUnsolicited();
 
 
@@ -120,12 +123,14 @@ private:
 
     uint32_t                  mActiveStreamMask = 0;
 
-    void                     *mCbCtx       = nullptr;
-    UnsolCallback             mUnsolCb     = nullptr;
-    StreamWrapCallback        mWrapCb      = nullptr;
-    bool                      mDebugLog    = false;
-    bool                      mIdle        = false;
-    uint8_t                   mPmCapOff    = 0;
+    void                     *mCbCtx        = nullptr;
+    UnsolCallback             mUnsolCb      = nullptr;
+    StreamWrapCallback        mWrapCb       = nullptr;
+    void                     *mPowerWakeCtx = nullptr;
+    PowerWakeCallback         mPowerWakeCb  = nullptr;
+    bool                      mDebugLog     = false;
+    volatile int32_t          mIdle         = 0;
+    uint8_t                   mPmCapOff     = 0;
     uint16_t                  mPciVendor   = 0;
     uint16_t                  mPciDevice   = 0;
     uint32_t                  mPciClass    = 0;

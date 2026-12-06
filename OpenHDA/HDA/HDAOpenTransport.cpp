@@ -245,23 +245,16 @@ bool HDAOpenTransport::resetController() {
 }
 
 void HDAOpenTransport::stopController() {
-    if (!mRegs) return;
+    if (!mRegs || isIdle()) return;
     write32(HDA_REG_INTCTL, 0);
     stopCorbRirb();
-    mIdle = false;
+    __atomic_store_n(&mIdle, 0, __ATOMIC_RELEASE);
 }
 
-void HDAOpenTransport::wakeFromIdleLocked() {
-    if (!mIdle || !mPci || !mRegs) return;
+void HDAOpenTransport::resumeFromSystemD3Locked() {
+    if (!mPci || !mRegs) return;
 
-    if (mPmCapOff != 0) {
-        const uint16_t pmcsr = mPci->configRead16(static_cast<uint8_t>(mPmCapOff + 4u));
-        // Transition PCI D3hot -> D0 and clear PME_STS (bit 15)
-        mPci->configWrite16(static_cast<uint8_t>(mPmCapOff + 4u),
-                            static_cast<uint16_t>((pmcsr & ~0x0003u) | (1u << 15)));
-        IOSleep(10); // PCI PM spec mandatory D3hot -> D0 recovery
-    }
-
+    // Parent IOPCIDevice has already transitioned D3hot -> D0 and executed ACPI _PS0
     mPci->setMemoryEnable(true);
     mPci->setBusMasterEnable(true);
 
@@ -282,37 +275,42 @@ void HDAOpenTransport::wakeFromIdleLocked() {
         initCorbRirb();
     }
     write32(HDA_REG_INTCTL, HDA_INT_GIE | HDA_INT_CIE | mActiveStreamMask);
-    mIdle = false;
-    IOLog("OpenHDA: resumed PCI HDAS D3hot -> D0\n");
+    __atomic_store_n(&mIdle, 0, __ATOMIC_RELEASE);
+    IOLog("OpenHDA: resumed PCI HDAS via IOPowerManagement (D3hot -> D0)\n");
 }
 
-void HDAOpenTransport::enterIdle() {
-    if (!mRegs || !mVerbLock || !mPci) return;
+void HDAOpenTransport::enterSystemD3() {
+    if (!mRegs || !mVerbLock) return;
     IOLockLock(mVerbLock);
-    if (!mIdle) {
+    if (!isIdle()) {
         write16(HDA_REG_WAKEEN, 0x7FFFu);
         stopCorbRirb();
         write32(HDA_REG_INTCTL, 0);
-        mPci->setBusMasterEnable(false);
-
-        uint16_t newPmcsr = 0;
-        if (mPmCapOff != 0) {
-            const uint16_t pmcsr = mPci->configRead16(static_cast<uint8_t>(mPmCapOff + 4u));
-            // Enter PCI D3hot (bits 1:0 = 0b11) + PME_EN (bit 8) + clear PME_STS (bit 15)
-            newPmcsr = static_cast<uint16_t>((pmcsr & ~0x0003u) | 0x0003u | (1u << 8) | (1u << 15));
-            mPci->configWrite16(static_cast<uint8_t>(mPmCapOff + 4u), newPmcsr);
-            IODelay(200);
-        }
-        mIdle = true;
-        IOLog("OpenHDA: entered PCI D3hot idle (pmCap=0x%02X PMCSR=0x%04X)\n", mPmCapOff, newPmcsr);
+        __atomic_store_n(&mIdle, 1, __ATOMIC_RELEASE);
+        IOLog("OpenHDA: quiesced HDA transport for IOPowerManagement D3hot/_PS3\n");
     }
     IOLockUnlock(mVerbLock);
 }
 
-void HDAOpenTransport::ensureAwake() {
-    if (!mRegs || !mVerbLock || !mIdle) return;
+void HDAOpenTransport::resumeFromSystemD3() {
+    if (!mRegs || !mVerbLock) return;
     IOLockLock(mVerbLock);
-    wakeFromIdleLocked();
+    resumeFromSystemD3Locked();
+    IOLockUnlock(mVerbLock);
+}
+
+void HDAOpenTransport::ensureAwake() {
+    if (!mRegs || !mVerbLock) return;
+    if (!isIdle()) return;
+    if (mPowerWakeCb) {
+        // Request parent IOPCIDevice D0/_PS0 via IOKit PM without holding mVerbLock
+        mPowerWakeCb(mPowerWakeCtx);
+        return;
+    }
+    IOLockLock(mVerbLock);
+    if (isIdle()) {
+        resumeFromSystemD3Locked();
+    }
     IOLockUnlock(mVerbLock);
 }
 
@@ -386,9 +384,14 @@ bool HDAOpenTransport::sendVerb(uint8_t cad, uint8_t nid, uint32_t verb, uint32_
     bool ok = false;
     uint32_t respVal = 0;
 
+    if (isIdle()) {
+        ensureAwake();
+    }
+
     IOLockLock(mVerbLock);
-    if (mIdle) {
-        wakeFromIdleLocked();
+    if (isIdle()) {
+        IOLockUnlock(mVerbLock);
+        return false;
     }
 
     mCorbWp = static_cast<uint16_t>((mCorbWp + 1) % kCorbEntries);
@@ -476,19 +479,7 @@ void HDAOpenTransport::drainRirbUnsolicited() {
 }
 
 void HDAOpenTransport::handleInterrupt() {
-    if (!mRegs) return;
-    if (mIdle) {
-        if (mPci && mPmCapOff != 0) {
-            const uint16_t pmcsr = mPci->configRead16(static_cast<uint8_t>(mPmCapOff + 4u));
-            if (pmcsr & (1u << 15)) { // PME_STS: codec jack plug/unplug wake event
-                ensureAwake();
-                const uint16_t ssts = read16(HDA_REG_STATESTS);
-                if (ssts) write16(HDA_REG_STATESTS, ssts);
-                if (mUnsolCb) mUnsolCb(mCbCtx, 0, 0x01u);
-            }
-        }
-        return;
-    }
+    if (!mRegs || isIdle()) return;
     const uint32_t intsts = read32(HDA_REG_INTSTS);
     if ((intsts & HDA_INT_GIE) == 0) return;
 
@@ -611,6 +602,7 @@ bool HDAOpenTransport::configureStream(HDAStreamDMA &stream, uint32_t cyclicByte
     if (!mRegs || !stream.bdlVirt || cyclicBytes == 0 || cyclicBytes > stream.ringCapacity) {
         return false;
     }
+    ensureAwake();
     const uint32_t base = hdaStreamBase(stream.streamIndex);
 
     // Stop & reset stream descriptor
@@ -668,7 +660,10 @@ bool HDAOpenTransport::startStream(HDAStreamDMA &stream) {
 }
 
 void HDAOpenTransport::stopStream(HDAStreamDMA &stream) {
-    if (!mRegs) return;
+    if (!mRegs || isIdle()) {
+        stream.active = false;
+        return;
+    }
     const uint32_t base = hdaStreamBase(stream.streamIndex);
     write32(base + HDA_SD_CTL, read32(base + HDA_SD_CTL) & ~(HDA_SD_CTL_RUN | HDA_SD_CTL_IOCE));
     for (int i = 0; i < 200; ++i) {
@@ -680,7 +675,7 @@ void HDAOpenTransport::stopStream(HDAStreamDMA &stream) {
 }
 
 uint32_t HDAOpenTransport::getStreamLPIB(const HDAStreamDMA &stream) const {
-    if (!mRegs || !stream.active) return 0;
+    if (!mRegs || !stream.active || isIdle()) return 0;
     return read32(hdaStreamBase(stream.streamIndex) + HDA_SD_LPIB);
 }
 
