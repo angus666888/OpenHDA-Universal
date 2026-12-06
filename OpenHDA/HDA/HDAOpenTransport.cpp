@@ -70,6 +70,21 @@ bool HDAOpenTransport::init(OSObject *owner, IOInterruptEventSource::Action intr
     const uint16_t pciVendor = mPci->configRead16(kIOPCIConfigVendorID);
     const uint16_t pciDevice = mPci->configRead16(kIOPCIConfigDeviceID);
     const uint32_t pciClass  = mPci->configRead32(kIOPCIConfigRevisionID) >> 8;
+    mPciVendor = pciVendor;
+    mPciDevice = pciDevice;
+    mPciClass  = pciClass;
+    mPmCapOff  = 0;
+    if (mPci->configRead16(kIOPCIConfigStatus) & 0x0010u) {
+        uint8_t cap = static_cast<uint8_t>(mPci->configRead8(0x34u) & 0xFCu);
+        for (int hops = 0; hops < 32 && cap >= 0x40u; ++hops) {
+            const uint8_t capId = mPci->configRead8(cap);
+            if (capId == 0x01u) { // PCI Power Management Capability
+                mPmCapOff = cap;
+                break;
+            }
+            cap = static_cast<uint8_t>(mPci->configRead8(static_cast<uint8_t>(cap + 1u)) & 0xFCu);
+        }
+    }
     AMDHDAController::configurePciQuirks(mPci, pciVendor, pciDevice);
 
     if (pciVendor == 0x8086) {
@@ -236,13 +251,60 @@ void HDAOpenTransport::stopController() {
     mIdle = false;
 }
 
+void HDAOpenTransport::wakeFromIdleLocked() {
+    if (!mIdle || !mPci || !mRegs) return;
+
+    if (mPmCapOff != 0) {
+        const uint16_t pmcsr = mPci->configRead16(static_cast<uint8_t>(mPmCapOff + 4u));
+        // Transition PCI D3hot -> D0 and clear PME_STS (bit 15)
+        mPci->configWrite16(static_cast<uint8_t>(mPmCapOff + 4u),
+                            static_cast<uint16_t>((pmcsr & ~0x0003u) | (1u << 15)));
+        IOSleep(10); // PCI PM spec mandatory D3hot -> D0 recovery
+    }
+
+    mPci->setMemoryEnable(true);
+    mPci->setBusMasterEnable(true);
+
+    AMDHDAController::configurePciQuirks(mPci, mPciVendor, mPciDevice);
+    if (mPciVendor == 0x8086u) {
+        const uint8_t tcsel = mPci->configRead8(0x44u);
+        mPci->configWrite8(0x44u, static_cast<uint8_t>(tcsel & 0xF8u));
+        const uint16_t devCtl = mPci->configRead16(0x78u);
+        if (devCtl & (1u << 11)) {
+            mPci->configWrite16(0x78u, static_cast<uint16_t>(devCtl & ~(1u << 11)));
+        }
+    }
+
+    if ((read32(HDA_REG_GCTL) & HDA_GCTL_CRST) == 0) {
+        IntelSST::decoupleDspForHostHda(this, mPciVendor, mPciClass);
+        resetController();
+    } else {
+        initCorbRirb();
+    }
+    write32(HDA_REG_INTCTL, HDA_INT_GIE | HDA_INT_CIE | mActiveStreamMask);
+    mIdle = false;
+    IOLog("OpenHDA: resumed PCI HDAS D3hot -> D0\n");
+}
+
 void HDAOpenTransport::enterIdle() {
-    if (!mRegs || !mVerbLock) return;
+    if (!mRegs || !mVerbLock || !mPci) return;
     IOLockLock(mVerbLock);
     if (!mIdle) {
         write16(HDA_REG_WAKEEN, 0x7FFFu);
         stopCorbRirb();
+        write32(HDA_REG_INTCTL, 0);
+        mPci->setBusMasterEnable(false);
+
+        uint16_t newPmcsr = 0;
+        if (mPmCapOff != 0) {
+            const uint16_t pmcsr = mPci->configRead16(static_cast<uint8_t>(mPmCapOff + 4u));
+            // Enter PCI D3hot (bits 1:0 = 0b11) + PME_EN (bit 8) + clear PME_STS (bit 15)
+            newPmcsr = static_cast<uint16_t>((pmcsr & ~0x0003u) | 0x0003u | (1u << 8) | (1u << 15));
+            mPci->configWrite16(static_cast<uint8_t>(mPmCapOff + 4u), newPmcsr);
+            IODelay(200);
+        }
         mIdle = true;
+        IOLog("OpenHDA: entered PCI D3hot idle (pmCap=0x%02X PMCSR=0x%04X)\n", mPmCapOff, newPmcsr);
     }
     IOLockUnlock(mVerbLock);
 }
@@ -250,10 +312,7 @@ void HDAOpenTransport::enterIdle() {
 void HDAOpenTransport::ensureAwake() {
     if (!mRegs || !mVerbLock || !mIdle) return;
     IOLockLock(mVerbLock);
-    if (mIdle) {
-        initCorbRirb();
-        mIdle = false;
-    }
+    wakeFromIdleLocked();
     IOLockUnlock(mVerbLock);
 }
 
@@ -329,8 +388,7 @@ bool HDAOpenTransport::sendVerb(uint8_t cad, uint8_t nid, uint32_t verb, uint32_
 
     IOLockLock(mVerbLock);
     if (mIdle) {
-        initCorbRirb();
-        mIdle = false;
+        wakeFromIdleLocked();
     }
 
     mCorbWp = static_cast<uint16_t>((mCorbWp + 1) % kCorbEntries);
@@ -419,6 +477,18 @@ void HDAOpenTransport::drainRirbUnsolicited() {
 
 void HDAOpenTransport::handleInterrupt() {
     if (!mRegs) return;
+    if (mIdle) {
+        if (mPci && mPmCapOff != 0) {
+            const uint16_t pmcsr = mPci->configRead16(static_cast<uint8_t>(mPmCapOff + 4u));
+            if (pmcsr & (1u << 15)) { // PME_STS: codec jack plug/unplug wake event
+                ensureAwake();
+                const uint16_t ssts = read16(HDA_REG_STATESTS);
+                if (ssts) write16(HDA_REG_STATESTS, ssts);
+                if (mUnsolCb) mUnsolCb(mCbCtx, 0, 0x01u);
+            }
+        }
+        return;
+    }
     const uint32_t intsts = read32(HDA_REG_INTSTS);
     if ((intsts & HDA_INT_GIE) == 0) return;
 
@@ -586,6 +656,7 @@ bool HDAOpenTransport::configureStream(HDAStreamDMA &stream, uint32_t cyclicByte
 
 bool HDAOpenTransport::startStream(HDAStreamDMA &stream) {
     if (!mRegs) return false;
+    ensureAwake();
     const uint32_t base = hdaStreamBase(stream.streamIndex);
     write8(base + HDA_SD_STS, HDA_SD_STS_CLEAR);
     const uint32_t ctl =

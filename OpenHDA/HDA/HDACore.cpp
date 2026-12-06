@@ -945,22 +945,9 @@ void HDACore::enterIdlePower() {
 
 void HDACore::ensureActivePower() {
     if (!mTransport || !mInIdlePower) return;
-    mTransport->ensureAwake();
-    setNodePower(mProfile.afgNid, 0x00);
-    IOSleep(10);
-    setNodePower(mProfile.speaker.dacNid, 0x00);
-    setNodePower(mProfile.speaker.pinNid, 0x00);
-    setNodePower(mProfile.headphone.dacNid, 0x00);
-    setNodePower(mProfile.headphone.pinNid, 0x00);
-    setNodePower(mProfile.spdifOut.dacNid, 0x00);
-    setNodePower(mProfile.spdifOut.pinNid, 0x00);
-    setNodePower(mProfile.internalMic.adcNid, 0x00);
-    setNodePower(mProfile.internalMic.mixerNid, 0x00);
-    setNodePower(mProfile.internalMic.pinNid, 0x00);
-    setNodePower(mProfile.externalMic.adcNid, 0x00);
-    setNodePower(mProfile.externalMic.mixerNid, 0x00);
-    setNodePower(mProfile.externalMic.pinNid, 0x00);
     mInIdlePower = false;
+    mTransport->ensureAwake();
+    initCodecHardware();
 }
 
 void HDACore::setPowerState(bool d0) {

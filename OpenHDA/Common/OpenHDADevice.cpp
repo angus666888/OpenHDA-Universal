@@ -141,7 +141,7 @@ void DeviceImpl::scheduleIdleCheck() {
     if (anyEngineRunning()) {
         mIdleTimer->cancelTimeout();
     } else {
-        mIdleTimer->setTimeoutMS(15000);
+        mIdleTimer->setTimeoutMS(5000);
     }
 }
 
@@ -150,6 +150,9 @@ void DeviceImpl::onEngineActivity(void *ctx, bool active) {
     if (!self) return;
     if (active) {
         if (self->mIdleTimer) self->mIdleTimer->cancelTimeout();
+        if (self->mOwner) {
+            reinterpret_cast<IOService *>(self->mOwner)->setProperty("OpenHDAPowerState", "D0 (active)");
+        }
     } else {
         self->scheduleIdleCheck();
     }
@@ -162,6 +165,9 @@ void DeviceImpl::onIdleTimeout(OSObject *owner, IOTimerEventSource *) {
     if (self->anyEngineRunning()) return;
     self->mCore.enterIdlePower();
     self->mTransport.enterIdle();
+    if (self->mOwner) {
+        reinterpret_cast<IOService *>(self->mOwner)->setProperty("OpenHDAPowerState", "D3hot (idle)");
+    }
 }
 
 bool DeviceImpl::hasEndpointEngine(EndpointKind kind) const {
@@ -371,7 +377,7 @@ bool DeviceImpl::initHardware(DynamicAudioDeviceObj *owner, IOService *provider)
 
     mIdleTimer = IOTimerEventSource::timerEventSource(reinterpret_cast<OSObject *>(mOwner), &DeviceImpl::onIdleTimeout);
     if (mIdleTimer && mWorkLoop->addEventSource(mIdleTimer) == kIOReturnSuccess) {
-        mIdleTimer->setTimeoutMS(15000);
+        mIdleTimer->setTimeoutMS(5000);
     } else if (mIdleTimer) {
         mIdleTimer->release();
         mIdleTimer = nullptr;

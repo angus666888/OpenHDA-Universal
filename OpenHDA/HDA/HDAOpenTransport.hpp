@@ -94,6 +94,7 @@ public:
 private:
     bool initCorbRirb();
     void stopCorbRirb();
+    void wakeFromIdleLocked();
     void drainRirbUnsolicited();
 
 
@@ -124,6 +125,10 @@ private:
     StreamWrapCallback        mWrapCb      = nullptr;
     bool                      mDebugLog    = false;
     bool                      mIdle        = false;
+    uint8_t                   mPmCapOff    = 0;
+    uint16_t                  mPciVendor   = 0;
+    uint16_t                  mPciDevice   = 0;
+    uint32_t                  mPciClass    = 0;
 };
 
 } // namespace OpenHDA
