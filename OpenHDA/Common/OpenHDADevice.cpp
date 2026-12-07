@@ -543,18 +543,18 @@ void OpenHDABootDriver::tryBindAndStartAudio() {
 
     ++mPollTicks;
 
-    // After ~2s, explicitly ask kernelmanagerd to demand-load IOAudioFamily from SystemKC
-    // (needed when no USB audio device is plugged in at boot)
-    if (!mRequestedLoad && mPollTicks >= 4) {
-        mRequestedLoad = true;
-        OpenHDA::IOAudioBridge::requestLoadFamily();
-    }
-
     if (!OpenHDA::IOAudioBridge::bind()) {
-        if (mPollTicks < 120 && mTimer) {
+        // Retry demand-loading IOAudioFamily every 3s once kernelmanagerd comes up
+        // (early t=2s attempts often fail before userspace launchd/kernelmanagerd is ready)
+        if (!mRequestedLoad && mPollTicks >= 4 && ((mPollTicks - 4) % 6) == 0) {
+            if (OpenHDA::IOAudioBridge::requestLoadFamily() == kOSReturnSuccess) {
+                mRequestedLoad = true;
+            }
+        }
+        if (mPollTicks < 180 && mTimer) {
             mTimer->setTimeoutMS(500);
         } else {
-            IOLog("OpenHDA: timed out waiting for IOAudioFamily after 60s\n");
+            IOLog("OpenHDA: timed out waiting for IOAudioFamily after 90s\n");
         }
         return;
     }

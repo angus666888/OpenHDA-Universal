@@ -50,9 +50,10 @@ inline void *slotFn(void **vptr, size_t slot) {
 
 } // namespace
 
-void IOAudioBridge::requestLoadFamily() {
+OSReturn IOAudioBridge::requestLoadFamily() {
     const OSReturn ret = OSKextLoadKextWithIdentifier("com.apple.iokit.IOAudioFamily");
     IOLog("OpenHDA: requested IOAudioFamily load (ret=0x%08X)\n", static_cast<unsigned>(ret));
+    return ret;
 }
 
 void **IOAudioBridge::findEngineVptr(void **devVptr, void **strVptr, const OSMetaClass *engMC) {

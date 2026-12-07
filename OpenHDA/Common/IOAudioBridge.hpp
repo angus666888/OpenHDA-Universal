@@ -135,7 +135,7 @@ static_assert(sizeof(DynamicAudioEngineObj) == kIOAudioEngineSize + sizeof(void 
 class IOAudioBridge {
 public:
     // Request kernelmanagerd/XNU to load com.apple.iokit.IOAudioFamily if not yet loaded
-    static void requestLoadFamily();
+    static OSReturn requestLoadFamily();
 
     // Try binding to loaded IOAudioFamily. Returns true once all MetaClasses & vtables are bound.
     static bool bind();
