@@ -8,6 +8,7 @@
 #include "../SST/IntelSST.hpp"
 #include "../AMD/AMDHDAController.hpp"
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <pexpert/pexpert.h>
 
@@ -167,10 +168,10 @@ void DeviceImpl::onIdleTimeout(OSObject *owner, IOTimerEventSource *) {
     }
 }
 
-void DeviceImpl::handlePmSuspend() {
+void DeviceImpl::handlePmSuspend(bool forShutdown) {
     // Runs on IOKit PM thread: never touch mWorkLoop to avoid gate deadlock with ensurePoweredOnSync()
     mCore.enterIdlePower();
-    mTransport.enterSystemD3();
+    mTransport.enterSystemD3(forShutdown);
     if (mOwner) {
         reinterpret_cast<IOService *>(mOwner)->setProperty("OpenHDAPowerState", "D3hot (Off)");
     }
@@ -508,6 +509,7 @@ bool OpenHDABootDriver::start(IOService *provider) {
     registerPowerDriver(this, gOpenHDAPowerStates, kOpenHDAPowerStateCount);
     changePowerStateTo(kOpenHDAPowerStateOn);
     setProperty("OpenHDAPowerState", "D0 (Active)");
+    mSleepWakeNotifier = registerPrioritySleepWakeInterest(&OpenHDABootDriver::sSystemPowerHandler, this, nullptr);
 
     IOLog("OpenHDA: boot driver attached to PCI %04X:%04X, waiting for IOAudioFamily...\n",
           mPci->configRead16(kIOPCIConfigVendorID),
@@ -668,7 +670,30 @@ void OpenHDABootDriver::sEnsurePoweredOnSync(void *ctx) {
     if (self) self->ensurePoweredOnSync();
 }
 
+IOReturn OpenHDABootDriver::sSystemPowerHandler(void *target, void *,
+                                                UInt32 messageType, IOService *,
+                                                void *, vm_size_t) {
+    auto *self = static_cast<OpenHDABootDriver *>(target);
+    if (!self) return kIOReturnSuccess;
+    if (messageType == kIOMessageSystemWillPowerOff || messageType == kIOMessageSystemWillRestart) {
+        // Shut down output pins & EAPD cleanly before power rails / PLTRST# drop.
+        // If already in idle D3hot (mHardwarePowerOn == 0), EAPD is already off — do not wake.
+        if (__atomic_load_n(&self->mHardwarePowerOn, __ATOMIC_ACQUIRE) != 0) {
+            if (self->mAudioDev && self->mAudioDev->impl) {
+                self->mAudioDev->impl->handlePmSuspend(true);
+            }
+            __atomic_store_n(&self->mHardwarePowerOn, 0, __ATOMIC_RELEASE);
+            self->setProperty("OpenHDAPowerState", "D3hot (Off)");
+        }
+    }
+    return kIOReturnSuccess;
+}
+
 void OpenHDABootDriver::stop(IOService *provider) {
+    if (mSleepWakeNotifier) {
+        mSleepWakeNotifier->remove();
+        mSleepWakeNotifier = nullptr;
+    }
     PMstop();
     OpenHDA::unregisterDspHook(nullptr);
     if (mTimer) {

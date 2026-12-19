@@ -35,7 +35,7 @@ public:
                                      AudioDevicePowerState newPowerState,
                                      UInt32 *microsecondsUntilComplete);
     void     setBootDriver(OpenHDABootDriver *boot) { mBootDriver = boot; }
-    void     handlePmSuspend();
+    void     handlePmSuspend(bool forShutdown = false);
     void     handlePmResume();
 
 private:
@@ -89,13 +89,17 @@ public:
     static void sEnsurePoweredOnSync(void *ctx);
 
 private:
-    static void onPollTimer(OSObject *owner, IOTimerEventSource *sender);
-    void        tryBindAndStartAudio();
+    static void     onPollTimer(OSObject *owner, IOTimerEventSource *sender);
+    static IOReturn sSystemPowerHandler(void *target, void *refCon,
+                                        UInt32 messageType, IOService *provider,
+                                        void *messageArgument, vm_size_t argSize);
+    void            tryBindAndStartAudio();
 
-    IOPCIDevice                     *mPci             = nullptr;
-    IOWorkLoop                      *mWorkLoop        = nullptr;
-    IOTimerEventSource              *mTimer           = nullptr;
-    OpenHDA::DynamicAudioDeviceObj  *mAudioDev        = nullptr;
+    IOPCIDevice                     *mPci               = nullptr;
+    IOWorkLoop                      *mWorkLoop          = nullptr;
+    IOTimerEventSource              *mTimer             = nullptr;
+    IONotifier                      *mSleepWakeNotifier = nullptr;
+    OpenHDA::DynamicAudioDeviceObj  *mAudioDev          = nullptr;
     uint32_t                         mPollTicks       = 0;
     bool                             mRequestedLoad   = false;
     volatile int32_t                 mWantPowerOn     = 1;

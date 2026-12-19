@@ -59,7 +59,7 @@ public:
     // Controller reset & power transitions (driven by IOKit IOPowerManagement)
     bool resetController();
     void stopController();
-    void enterSystemD3();
+    void enterSystemD3(bool assertLinkReset = false);
     void resumeFromSystemD3();
     void ensureAwake();
     bool isIdle() const { return __atomic_load_n(&mIdle, __ATOMIC_ACQUIRE) != 0; }

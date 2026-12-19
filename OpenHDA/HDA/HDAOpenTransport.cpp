@@ -279,15 +279,20 @@ void HDAOpenTransport::resumeFromSystemD3Locked() {
     IOLog("OpenHDA: resumed PCI HDAS via IOPowerManagement (D3hot -> D0)\n");
 }
 
-void HDAOpenTransport::enterSystemD3() {
+void HDAOpenTransport::enterSystemD3(bool assertLinkReset) {
     if (!mRegs || !mVerbLock) return;
     IOLockLock(mVerbLock);
     if (!isIdle()) {
-        write16(HDA_REG_WAKEEN, 0x7FFFu);
+        write16(HDA_REG_WAKEEN, assertLinkReset ? 0x0000u : 0x7FFFu);
         stopCorbRirb();
         write32(HDA_REG_INTCTL, 0);
+        if (assertLinkReset) {
+            // Cleanly assert HDA link reset while codec pins & EAPD are already muted/off
+            write32(HDA_REG_GCTL, 0);
+        }
         __atomic_store_n(&mIdle, 1, __ATOMIC_RELEASE);
-        IOLog("OpenHDA: quiesced HDA transport for IOPowerManagement D3hot/_PS3\n");
+        IOLog("OpenHDA: quiesced HDA transport for %s\n",
+              assertLinkReset ? "shutdown/reboot (CRST=0)" : "IOPowerManagement D3hot/_PS3");
     }
     IOLockUnlock(mVerbLock);
 }

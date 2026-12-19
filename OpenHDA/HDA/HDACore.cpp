@@ -737,10 +737,19 @@ void HDACore::configureOutputPath(const HDAOutputPath &path, bool enable) {
     const uint8_t volR = isHp ? mHpVolR : mSpkVolR;
     const bool muted   = isHp ? mHpMuted : mSpkMuted;
 
+    // Mute output stage first so enabling pinCtl / EAPD cannot emit a DC ramp pop
+    if (path.pinHasMute) {
+        setAmpGain(path.pinNid, true, true, true, 0, 0, true);
+    }
+    if (path.amp.canMute) {
+        setAmpGain(path.dacNid, true, true, true, 0, 0, true);
+    }
+
     mTransport->sendVerb(mCad, path.pinNid, HDA_VERB_SET_CONNECT_SEL, path.connIndex);
-    mTransport->sendVerb(mCad, path.pinNid, HDA_VERB_SET_PIN_WIDGET_CTL, path.pinCtl);
+    mTransport->sendVerb(mCad, path.pinNid, HDA_VERB_SET_PIN_WIDGET_CTL, enable ? path.pinCtl : 0x00u);
     if (path.useEapd) {
-        mTransport->sendVerb(mCad, path.pinNid, HDA_VERB_SET_EAPD_BTLENABLE, HDA_EAPD_ENABLE);
+        mTransport->sendVerb(mCad, path.pinNid, HDA_VERB_SET_EAPD_BTLENABLE, enable ? HDA_EAPD_ENABLE : 0x00u);
+        if (enable) IOSleep(15);
     }
 
     const bool pinMute = (!enable) || muted;
@@ -937,9 +946,36 @@ void HDACore::clearInputPathStream(bool isExtMic) {
     mTransport->sendVerb(mCad, p.adcNid, HDA_VERB_SET_CHANNEL_STREAMID, 0);
 }
 
+void HDACore::shutupOutputPath(const HDAOutputPath &path) {
+    if (!mTransport || path.pinNid == 0) return;
+    if (path.pinHasMute) {
+        setAmpGain(path.pinNid, true, true, true, 0, 0, true);
+    }
+    if (path.dacNid != 0) {
+        setAmpGain(path.dacNid, true, true, true, 0, 0, path.amp.canMute);
+    }
+    if (path.useEapd) {
+        mTransport->sendVerb(mCad, path.pinNid, HDA_VERB_SET_EAPD_BTLENABLE, 0x00u);
+    }
+    mTransport->sendVerb(mCad, path.pinNid, HDA_VERB_SET_PIN_WIDGET_CTL, 0x00u);
+}
+
+void HDACore::shutupOutputPins() {
+    if (!mTransport) return;
+    shutupOutputPath(mProfile.speaker);
+    shutupOutputPath(mProfile.headphone);
+    shutupOutputPath(mProfile.spdifOut);
+    // Allow external Class-D speaker amp (EAPD) to discharge silently before AFG D3 / power cut
+    IOSleep(30);
+    if (mProfile.speaker.pinNid)   setNodePower(mProfile.speaker.pinNid, 0x03);
+    if (mProfile.headphone.pinNid) setNodePower(mProfile.headphone.pinNid, 0x03);
+    setNodePower(mProfile.afgNid, 0x03);
+    IOSleep(10);
+}
+
 void HDACore::enterIdlePower() {
     if (!mTransport || mInIdlePower) return;
-    setNodePower(mProfile.afgNid, 0x03);
+    shutupOutputPins();
     mInIdlePower = true;
 }
 
@@ -955,13 +991,8 @@ void HDACore::setPowerState(bool d0) {
         mInIdlePower = false;
         initCodecHardware();
     } else {
-        if (mProfile.speaker.pinNid && mProfile.speaker.pinHasMute) {
-            setAmpGain(mProfile.speaker.pinNid, true, true, true, 0, 0, true);
-        }
-        if (mProfile.headphone.pinNid && mProfile.headphone.pinHasMute) {
-            setAmpGain(mProfile.headphone.pinNid, true, true, true, 0, 0, true);
-        }
-        setNodePower(mProfile.afgNid, 0x03);
+        shutupOutputPins();
+        mInIdlePower = true;
     }
 }
 
