@@ -516,6 +516,7 @@ bool OpenHDABootDriver::start(IOService *provider) {
 
     mWantPowerOn     = 1;
     mHardwarePowerOn = 1;
+    mShuttingDown    = 0;
 
     // Enable native PCI D3hot power management & join HDAS IOPowerManagement tree
     mPci->enablePCIPowerManagement(kPCIPMCSPowerStateD3);
@@ -648,6 +649,9 @@ IOReturn OpenHDABootDriver::setPowerState(unsigned long powerStateOrdinal, IOSer
             setProperty("OpenHDAPowerState", "D3hot (Off)");
         }
     } else {
+        if (__atomic_load_n(&mShuttingDown, __ATOMIC_ACQUIRE) != 0) {
+            return kIOPMAckImplied;
+        }
         if (__atomic_load_n(&mHardwarePowerOn, __ATOMIC_ACQUIRE) == 0) {
             if (mAudioDev && mAudioDev->impl) {
                 mAudioDev->impl->handlePmResume();
@@ -665,6 +669,10 @@ void OpenHDABootDriver::requestPowerOff() {
 }
 
 void OpenHDABootDriver::ensurePoweredOnSync() {
+    // Never re-wake HDAS / re-enable EAPD once system shutdown or warm reboot has begun
+    if (__atomic_load_n(&mShuttingDown, __ATOMIC_ACQUIRE) != 0) {
+        return;
+    }
     __atomic_store_n(&mWantPowerOn, 1, __ATOMIC_RELEASE);
     if (__atomic_load_n(&mHardwarePowerOn, __ATOMIC_ACQUIRE) != 0 &&
         getPowerState() == kOpenHDAPowerStateOn) {
@@ -691,8 +699,8 @@ IOReturn OpenHDABootDriver::sSystemPowerHandler(void *target, void *,
     auto *self = static_cast<OpenHDABootDriver *>(target);
     if (!self) return kIOReturnSuccess;
     if (messageType == kIOMessageSystemWillPowerOff || messageType == kIOMessageSystemWillRestart) {
-        // Shut down output pins & EAPD cleanly before power rails / PLTRST# drop.
-        // If already in idle D3hot (mHardwarePowerOn == 0), EAPD is already off — do not wake.
+        // Latch shutdown FIRST so late coreaudiod teardown verbs cannot re-wake HDAS/EAPD
+        __atomic_store_n(&self->mShuttingDown, 1, __ATOMIC_RELEASE);
         if (__atomic_load_n(&self->mHardwarePowerOn, __ATOMIC_ACQUIRE) != 0) {
             if (self->mAudioDev && self->mAudioDev->impl) {
                 self->mAudioDev->impl->handlePmSuspend(true);
@@ -702,6 +710,18 @@ IOReturn OpenHDABootDriver::sSystemPowerHandler(void *target, void *,
         }
     }
     return kIOReturnSuccess;
+}
+
+void OpenHDABootDriver::systemWillShutdown(IOOptionBits specifier) {
+    __atomic_store_n(&mShuttingDown, 1, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&mHardwarePowerOn, __ATOMIC_ACQUIRE) != 0) {
+        if (mAudioDev && mAudioDev->impl) {
+            mAudioDev->impl->handlePmSuspend(true);
+        }
+        __atomic_store_n(&mHardwarePowerOn, 0, __ATOMIC_RELEASE);
+        setProperty("OpenHDAPowerState", "D3hot (Off)");
+    }
+    super::systemWillShutdown(specifier);
 }
 
 void OpenHDABootDriver::stop(IOService *provider) {

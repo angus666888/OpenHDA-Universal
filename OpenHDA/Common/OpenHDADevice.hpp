@@ -80,6 +80,7 @@ public:
     virtual bool start(IOService *provider) override;
     virtual void stop(IOService *provider) override;
     virtual void free() override;
+    virtual void systemWillShutdown(IOOptionBits specifier) override;
     virtual IOReturn setPowerState(unsigned long powerStateOrdinal,
                                    IOService *whatDevice) override;
     virtual IOReturn callPlatformFunction(const OSSymbol *functionName,
@@ -107,6 +108,7 @@ private:
     bool                             mRequestedLoad   = false;
     volatile int32_t                 mWantPowerOn     = 1;
     volatile int32_t                 mHardwarePowerOn = 1;
+    volatile int32_t                 mShuttingDown    = 0;
 };
 
 #endif // OPENHDA_DEVICE_HPP

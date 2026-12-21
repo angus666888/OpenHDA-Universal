@@ -968,12 +968,22 @@ void HDACore::shutupOutputPins(bool forShutdown) {
     // Keep headphone pin widget sense bias alive during idle D3hot; only fully cut it on shutdown/reboot
     shutupOutputPath(mProfile.headphone, forShutdown);
     shutupOutputPath(mProfile.spdifOut, true);
-    // Allow external Class-D speaker amp (EAPD) to discharge silently before AFG D3 / power cut
-    IOSleep(30);
+
+    // Linux alc256_shutup() depop sequence for Realtek ALC255/256/257/236:
+    // re-enable 3k-ohm output pulldown, drop high-power mode, and set depop bit
+    // so DC coupling caps bleed cleanly to 0V before AFG D3 / PLTRST# / power cut.
+    if (isRealtekComboCodec()) {
+        updateCoef(0x46, 3u << 12, 3u << 12);       // Enable 3k pulldown
+        updateCoefEx(0x57, 0x04, 0x0007u, 0x0000u); // Low power mode
+        updateCoef(0x10, 1u << 9, 1u << 9);         // Depop / low-power gate
+    }
+
+    // Allow external Class-D amp (EAPD) and 3k pulldown to discharge silently
+    IOSleep(50);
     if (mProfile.speaker.pinNid) setNodePower(mProfile.speaker.pinNid, 0x03);
     if (forShutdown && mProfile.headphone.pinNid) setNodePower(mProfile.headphone.pinNid, 0x03);
     setNodePower(mProfile.afgNid, 0x03);
-    IOSleep(10);
+    IOSleep(20);
 }
 
 void HDACore::enterIdlePower(bool forShutdown) {
