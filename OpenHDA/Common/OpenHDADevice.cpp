@@ -139,11 +139,17 @@ bool DeviceImpl::anyEngineRunning() const {
 }
 
 void DeviceImpl::scheduleIdleCheck() {
-    if (!mIdleTimer) return;
+    if (!mIdleTimer || mIdleTimeoutMs == 0) return;
     if (anyEngineRunning()) {
         mIdleTimer->cancelTimeout();
     } else {
-        mIdleTimer->setTimeoutMS(5000);
+        mIdleTimer->setTimeoutMS(mIdleTimeoutMs);
+    }
+}
+
+void DeviceImpl::flushPendingJackSync() {
+    if (__atomic_exchange_n(&mPendingJackSync, 0, __ATOMIC_ACQ_REL) != 0) {
+        syncJackStates();
     }
 }
 
@@ -153,7 +159,9 @@ void DeviceImpl::onEngineActivity(void *ctx, bool active) {
     if (active) {
         if (self->mIdleTimer) self->mIdleTimer->cancelTimeout();
         if (self->mBootDriver) self->mBootDriver->ensurePoweredOnSync();
+        self->flushPendingJackSync();
     } else {
+        self->flushPendingJackSync();
         self->scheduleIdleCheck();
     }
 }
@@ -170,7 +178,7 @@ void DeviceImpl::onIdleTimeout(OSObject *owner, IOTimerEventSource *) {
 
 void DeviceImpl::handlePmSuspend(bool forShutdown) {
     // Runs on IOKit PM thread: never touch mWorkLoop to avoid gate deadlock with ensurePoweredOnSync()
-    mCore.enterIdlePower();
+    mCore.enterIdlePower(forShutdown);
     mTransport.enterSystemD3(forShutdown);
     if (mOwner) {
         reinterpret_cast<IOService *>(mOwner)->setProperty("OpenHDAPowerState", "D3hot (Off)");
@@ -181,6 +189,8 @@ void DeviceImpl::handlePmResume() {
     // Runs on IOKit PM thread after parent IOPCIDevice has restored D0 + ACPI _PS0
     mTransport.resumeFromSystemD3();
     mCore.setPowerState(true);
+    // Defer syncJackStates() to mWorkLoop so jack plugs during D3hot create/remove Headphone engine safely
+    __atomic_store_n(&mPendingJackSync, 1, __ATOMIC_RELEASE);
     if (mOwner) {
         reinterpret_cast<IOService *>(mOwner)->setProperty("OpenHDAPowerState", "D0 (Active)");
     }
@@ -314,10 +324,13 @@ bool DeviceImpl::initHardware(DynamicAudioDeviceObj *owner, IOService *provider)
     int debugFlag = 0;
     int forceGen  = 0;
     int disableIn = 0;
+    int idleSec   = 15;
     PE_parse_boot_argn("openhda_debug",   &debugFlag, sizeof(debugFlag));
     PE_parse_boot_argn("openhda_generic", &forceGen,  sizeof(forceGen));
     PE_parse_boot_argn("openhda_noinput", &disableIn, sizeof(disableIn));
-    mAllowInput = (disableIn == 0);
+    PE_parse_boot_argn("openhda_idle",    &idleSec,   sizeof(idleSec));
+    mAllowInput    = (disableIn == 0);
+    mIdleTimeoutMs = (idleSec > 0) ? (static_cast<uint32_t>(idleSec) * 1000u) : 0u;
 
     IOWorkLoop *wl = IOAudioBridge::devGetWorkLoop(mOwner);
     if (!wl) return false;
@@ -397,12 +410,14 @@ bool DeviceImpl::initHardware(DynamicAudioDeviceObj *owner, IOService *provider)
         }
     }
 
-    mIdleTimer = IOTimerEventSource::timerEventSource(reinterpret_cast<OSObject *>(mOwner), &DeviceImpl::onIdleTimeout);
-    if (mIdleTimer && mWorkLoop->addEventSource(mIdleTimer) == kIOReturnSuccess) {
-        mIdleTimer->setTimeoutMS(5000);
-    } else if (mIdleTimer) {
-        mIdleTimer->release();
-        mIdleTimer = nullptr;
+    if (mIdleTimeoutMs > 0) {
+        mIdleTimer = IOTimerEventSource::timerEventSource(reinterpret_cast<OSObject *>(mOwner), &DeviceImpl::onIdleTimeout);
+        if (mIdleTimer && mWorkLoop->addEventSource(mIdleTimer) == kIOReturnSuccess) {
+            mIdleTimer->setTimeoutMS(mIdleTimeoutMs);
+        } else if (mIdleTimer) {
+            mIdleTimer->release();
+            mIdleTimer = nullptr;
+        }
     }
 
     IOLog("OpenHDA: ready (%s, %u independent audio engines)\n", prof.name, mEngineCount);

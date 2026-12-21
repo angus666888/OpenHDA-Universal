@@ -946,7 +946,7 @@ void HDACore::clearInputPathStream(bool isExtMic) {
     mTransport->sendVerb(mCad, p.adcNid, HDA_VERB_SET_CHANNEL_STREAMID, 0);
 }
 
-void HDACore::shutupOutputPath(const HDAOutputPath &path) {
+void HDACore::shutupOutputPath(const HDAOutputPath &path, bool clearPinCtl) {
     if (!mTransport || path.pinNid == 0) return;
     if (path.pinHasMute) {
         setAmpGain(path.pinNid, true, true, true, 0, 0, true);
@@ -957,25 +957,28 @@ void HDACore::shutupOutputPath(const HDAOutputPath &path) {
     if (path.useEapd) {
         mTransport->sendVerb(mCad, path.pinNid, HDA_VERB_SET_EAPD_BTLENABLE, 0x00u);
     }
-    mTransport->sendVerb(mCad, path.pinNid, HDA_VERB_SET_PIN_WIDGET_CTL, 0x00u);
+    if (clearPinCtl) {
+        mTransport->sendVerb(mCad, path.pinNid, HDA_VERB_SET_PIN_WIDGET_CTL, 0x00u);
+    }
 }
 
-void HDACore::shutupOutputPins() {
+void HDACore::shutupOutputPins(bool forShutdown) {
     if (!mTransport) return;
-    shutupOutputPath(mProfile.speaker);
-    shutupOutputPath(mProfile.headphone);
-    shutupOutputPath(mProfile.spdifOut);
+    shutupOutputPath(mProfile.speaker, true);
+    // Keep headphone pin widget sense bias alive during idle D3hot; only fully cut it on shutdown/reboot
+    shutupOutputPath(mProfile.headphone, forShutdown);
+    shutupOutputPath(mProfile.spdifOut, true);
     // Allow external Class-D speaker amp (EAPD) to discharge silently before AFG D3 / power cut
     IOSleep(30);
-    if (mProfile.speaker.pinNid)   setNodePower(mProfile.speaker.pinNid, 0x03);
-    if (mProfile.headphone.pinNid) setNodePower(mProfile.headphone.pinNid, 0x03);
+    if (mProfile.speaker.pinNid) setNodePower(mProfile.speaker.pinNid, 0x03);
+    if (forShutdown && mProfile.headphone.pinNid) setNodePower(mProfile.headphone.pinNid, 0x03);
     setNodePower(mProfile.afgNid, 0x03);
     IOSleep(10);
 }
 
-void HDACore::enterIdlePower() {
-    if (!mTransport || mInIdlePower) return;
-    shutupOutputPins();
+void HDACore::enterIdlePower(bool forShutdown) {
+    if (!mTransport || (mInIdlePower && !forShutdown)) return;
+    shutupOutputPins(forShutdown);
     mInIdlePower = true;
 }
 
@@ -991,7 +994,7 @@ void HDACore::setPowerState(bool d0) {
         mInIdlePower = false;
         initCodecHardware();
     } else {
-        shutupOutputPins();
+        shutupOutputPins(true);
         mInIdlePower = true;
     }
 }

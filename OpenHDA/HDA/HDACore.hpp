@@ -151,7 +151,7 @@ public:
 
     // D0 / D3 Power Management
     void setPowerState(bool d0);
-    void enterIdlePower();
+    void enterIdlePower(bool forShutdown = false);
     void ensureActivePower();
     bool hasUnsolJackDetect() const { return mProfile.headphone.unsolTag != 0; }
 
@@ -174,8 +174,8 @@ private:
     bool buildGenericProfile(uint8_t afgNid);
     void initCodecHardware();
     void configureOutputPath(const HDAOutputPath &path, bool enable);
-    void shutupOutputPath(const HDAOutputPath &path);
-    void shutupOutputPins();
+    void shutupOutputPath(const HDAOutputPath &path, bool clearPinCtl);
+    void shutupOutputPins(bool forShutdown = false);
     void configureInputPath(const HDAInputPath &path, bool enable);
     void     setNodePower(uint8_t nid, uint8_t state);
     void     setAmpGain(uint8_t nid, bool isOut, bool left, bool right, uint8_t idx, uint8_t gain, bool mute);

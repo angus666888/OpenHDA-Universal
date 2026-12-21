@@ -47,6 +47,7 @@ private:
     static void onEngineActivity(void *ctx, bool active);
     bool        anyEngineRunning() const;
     void        scheduleIdleCheck();
+    void        flushPendingJackSync();
 
     DynamicAudioDeviceObj *mOwner      = nullptr;
     OpenHDABootDriver     *mBootDriver = nullptr;
@@ -63,8 +64,10 @@ private:
     uint32_t               mEngineCount             = 0;
     bool                   mAllowInput              = true;
     IOWorkLoop            *mWorkLoop  = nullptr;
-    IOTimerEventSource    *mJackTimer = nullptr;
-    IOTimerEventSource    *mIdleTimer = nullptr;
+    IOTimerEventSource    *mJackTimer       = nullptr;
+    IOTimerEventSource    *mIdleTimer       = nullptr;
+    uint32_t               mIdleTimeoutMs   = 15000;
+    volatile int32_t       mPendingJackSync = 0;
 };
 
 } // namespace OpenHDA
